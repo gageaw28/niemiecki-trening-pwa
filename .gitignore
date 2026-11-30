@@ -1,0 +1,8 @@
+# Google Apps Script local clasp config (contains scriptId)
+backend/.clasp.json
+.clasp.json
+
+# OS / Editor artifacts
+.DS_Store
+Thumbs.db
+*.log
