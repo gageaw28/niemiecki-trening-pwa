@@ -16,7 +16,7 @@
  * CONSTANTS & CONFIGURATION
  * ========================================================================== */
 
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.1.0';
 const TIMEZONE = 'Europe/Warsaw';
 const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
 
@@ -100,7 +100,8 @@ const SHEET_HEADERS = {
     'lapses',
     'nextReviewDate',
     'createdAt',
-    'updatedAt'
+    'updatedAt',
+    'sourceFileId'
   ],
   DailySession: [
     'sessionDate',
@@ -429,10 +430,21 @@ function doGet(e) {
     }
 
     if (action === 'getSession') {
+      const ss = SpreadsheetApp.getActiveSpreadsheet();
       return jsonResponse({
         ok: true,
         session: getOrBuildTodaySession(),
-        stats: getStats()
+        stats: getStats(),
+        recentFiles: loadRecentSources(ss, 15)
+      });
+    }
+
+    if (action === 'getSources') {
+      const ss = SpreadsheetApp.getActiveSpreadsheet();
+      ensureAllSheetsExist(ss);
+      return jsonResponse({
+        ok: true,
+        files: loadRecentSources(ss, 25)
       });
     }
 
@@ -499,6 +511,14 @@ function doPost(e) {
       return handleUploadPhoto(payload);
     }
 
+    if (action === 'updateCard') {
+      return handleUpdateCard(payload);
+    }
+
+    if (action === 'deleteCard') {
+      return handleDeleteCard(payload);
+    }
+
     return jsonResponse({
       ok: false,
       error: 'Nieznana akcja POST: ' + (action || '(brak)'),
@@ -563,7 +583,8 @@ function handleTriggerSync(payload) {
     return jsonResponse({
       ok: true,
       session: result.session,
-      stats: result.stats
+      stats: result.stats,
+      recentFiles: result.recentFiles || []
     });
   } catch (err) {
     const isNoKey = err.message && err.message.indexOf('GEMINI_API_KEY') !== -1;
@@ -650,15 +671,169 @@ function handleUploadPhoto(payload) {
         ok: true,
         fileId: fileId,
         session: syncResult.session,
-        stats: syncResult.stats
+        stats: syncResult.stats,
+        recentFiles: syncResult.recentFiles || []
       });
     }
 
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
     return jsonResponse({
       ok: true,
       fileId: fileId,
       session: getOrBuildTodaySession(),
-      stats: getStats()
+      stats: getStats(),
+      recentFiles: loadRecentSources(ss, 15)
+    });
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function handleUpdateCard(payload) {
+  const id = String((payload && payload.id) || '').trim();
+  const term = String((payload && payload.term) || '').trim();
+  const translationPl = String((payload && payload.translationPl) || '').trim();
+
+  if (!id) {
+    return jsonResponse({
+      ok: false,
+      error: 'Brak identyfikatora fiszki (id).',
+      code: 'ERROR'
+    });
+  }
+  if (!term || !translationPl) {
+    return jsonResponse({
+      ok: false,
+      error: 'Pola „Niemiecki (term)” oraz „Tłumaczenie PL” są wymagane.',
+      code: 'ERROR'
+    });
+  }
+
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    ensureAllSheetsExist(ss);
+
+    const vocabStore = loadVocabularyStore(ss);
+    const card = vocabStore.byId[id];
+    if (!card) {
+      return jsonResponse({
+        ok: false,
+        error: 'Nie znaleziono fiszki o podanym ID.',
+        code: 'ERROR'
+      });
+    }
+
+    const rawPos = String(payload.partOfSpeech || card.partOfSpeech || 'phrase').trim().toLowerCase();
+    const allowedPos = { noun: true, verb: true, adj: true, phrase: true, grammar: true };
+    const partOfSpeech = allowedPos[rawPos] ? rawPos : 'phrase';
+
+    const rawArt = String(payload.article !== undefined ? payload.article : card.article || '').trim().toLowerCase();
+    const article = (rawArt === 'der' || rawArt === 'die' || rawArt === 'das') ? rawArt : '';
+
+    card.term = term;
+    card.normalizedTerm = normalizeTerm(term);
+    card.article = article;
+    card.plural = String(payload.plural !== undefined ? payload.plural : card.plural || '').trim();
+    card.partOfSpeech = partOfSpeech;
+    card.verbForms = String(payload.verbForms !== undefined ? payload.verbForms : card.verbForms || '').trim();
+    card.translationPl = translationPl;
+    card.exampleDe = String(payload.exampleDe !== undefined ? payload.exampleDe : card.exampleDe || '').trim();
+    card.examplePl = String(payload.examplePl !== undefined ? payload.examplePl : card.examplePl || '').trim();
+    card.grammarNote = String(payload.grammarNote !== undefined ? payload.grammarNote : card.grammarNote || '').trim();
+    card.cardType = partOfSpeech === 'grammar'
+      ? 'grammar'
+      : (payload.cardType === 'grammar' ? 'grammar' : 'vocab');
+
+    if (payload.quizSentence !== undefined) {
+      card.quizSentence = String(payload.quizSentence || '').trim();
+    }
+    if (payload.quizAnswer !== undefined) {
+      card.quizAnswer = String(payload.quizAnswer || '').trim();
+    }
+    if (Array.isArray(payload.quizDistractors)) {
+      card.quizDistractors = payload.quizDistractors
+        .map(function (d) { return String(d || '').trim(); })
+        .filter(Boolean)
+        .slice(0, 3);
+    }
+    card.updatedAt = getNowIsoWarsaw();
+
+    saveVocabularyStore(ss, vocabStore);
+    logEvent('INFO', 'updateCard', 'Zaktualizowano fiszkę: ' + card.term, { id: id });
+
+    const processedLookup = buildProcessedLookup(ss);
+    return jsonResponse({
+      ok: true,
+      card: toApiCard(card, false, processedLookup),
+      session: getOrBuildTodaySession(),
+      stats: getStats(),
+      recentFiles: loadRecentSources(ss, 15)
+    });
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function handleDeleteCard(payload) {
+  const id = String((payload && payload.id) || '').trim();
+  if (!id) {
+    return jsonResponse({
+      ok: false,
+      error: 'Brak identyfikatora fiszki (id).',
+      code: 'ERROR'
+    });
+  }
+
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    ensureAllSheetsExist(ss);
+
+    const vocabStore = loadVocabularyStore(ss);
+    const existing = vocabStore.byId[id];
+    if (!existing) {
+      return jsonResponse({
+        ok: false,
+        error: 'Fiszka nie istnieje lub została już usunięta.',
+        code: 'ERROR'
+      });
+    }
+
+    vocabStore.rows = vocabStore.rows.filter(function (row) {
+      return row.id !== id;
+    });
+    saveVocabularyStore(ss, vocabStore);
+
+    // Also remove card from today's DailySession tab if present
+    const sessionSheet = ss.getSheetByName(SHEETS.DAILY_SESSION);
+    const lastRow = sessionSheet.getLastRow();
+    if (lastRow >= 2) {
+      const colCount = SHEET_HEADERS.DailySession.length;
+      const values = sessionSheet.getRange(2, 1, lastRow - 1, colCount).getValues();
+      const remaining = [];
+      let order = 1;
+      for (let i = 0; i < values.length; i++) {
+        if (String(values[i][4] || '').trim() === id) {
+          continue;
+        }
+        const rowCopy = values[i].slice();
+        rowCopy[6] = order++;
+        remaining.push(rowCopy);
+      }
+      saveDailySessionRows(ss, remaining);
+    }
+
+    logEvent('INFO', 'deleteCard', 'Usunięto fiszkę: ' + existing.term, { id: id });
+
+    return jsonResponse({
+      ok: true,
+      deletedId: id,
+      session: getOrBuildTodaySession(),
+      stats: getStats(),
+      recentFiles: loadRecentSources(ss, 15)
     });
   } finally {
     lock.releaseLock();
@@ -756,7 +931,7 @@ function syncDailyLesson(force) {
         }
         sourceFoldersUsed[item.folderName] = true;
 
-        const mergedIds = mergeExtractedCards(vocabStore, extraction.cards, sourceLesson, todayStr);
+        const mergedIds = mergeExtractedCards(vocabStore, extraction.cards, sourceLesson, todayStr, fileId);
         for (let j = 0; j < mergedIds.length; j++) {
           if (newLessonCardIds.indexOf(mergedIds[j]) === -1) {
             newLessonCardIds.push(mergedIds[j]);
@@ -824,7 +999,8 @@ function syncDailyLesson(force) {
 
   return {
     session: session,
-    stats: getStats()
+    stats: getStats(),
+    recentFiles: loadRecentSources(ss, 15)
   };
 }
 
@@ -1160,10 +1336,11 @@ function loadVocabularyStore(ss) {
   };
 }
 
-function mergeExtractedCards(vocabStore, cards, sourceLesson, todayStr) {
+function mergeExtractedCards(vocabStore, cards, sourceLesson, todayStr, sourceFileId) {
   const mergedIds = [];
   const nowIso = getNowIsoWarsaw();
   const baseTs = Math.floor(Date.now() / 1000);
+  const fileIdStr = String(sourceFileId || '').trim();
   let seq = 1;
 
   for (let i = 0; i < cards.length; i++) {
@@ -1194,6 +1371,7 @@ function mergeExtractedCards(vocabStore, cards, sourceLesson, todayStr) {
         }
       }
       existing.sourceLesson = sourceLesson;
+      if (fileIdStr) existing.sourceFileId = fileIdStr;
       existing.updatedAt = nowIso;
       mergedIds.push(existing.id);
     } else {
@@ -1225,7 +1403,8 @@ function mergeExtractedCards(vocabStore, cards, sourceLesson, todayStr) {
         lapses: 0,
         nextReviewDate: addDaysWarsaw(todayStr, 1),
         createdAt: nowIso,
-        updatedAt: nowIso
+        updatedAt: nowIso,
+        sourceFileId: fileIdStr
       };
 
       vocabStore.rows.push(newItem);
@@ -1283,7 +1462,8 @@ function rowToVocabObject(r) {
     lapses: Math.max(0, parseInt(r[17] || 0, 10) || 0),
     nextReviewDate: formatCellDate(r[18]),
     createdAt: String(r[19] || ''),
-    updatedAt: String(r[20] || '')
+    updatedAt: String(r[20] || ''),
+    sourceFileId: String(r[21] || '')
   };
 }
 
@@ -1309,11 +1489,48 @@ function vocabObjectToRow(v) {
     v.lapses,
     v.nextReviewDate,
     v.createdAt,
-    v.updatedAt
+    v.updatedAt,
+    v.sourceFileId || ''
   ];
 }
 
-function toApiCard(v, isNew) {
+function buildDriveFileUrl(fileId) {
+  const id = String(fileId || '').trim();
+  return id ? ('https://drive.google.com/file/d/' + encodeURIComponent(id) + '/view') : '';
+}
+
+function resolveCardSource(v, processedLookup) {
+  let fileId = String(v.sourceFileId || '').trim();
+  let fileName = '';
+
+  if (processedLookup) {
+    if (fileId && processedLookup.byId[fileId]) {
+      fileName = processedLookup.byId[fileId].fileName;
+    } else if (v.sourceLesson) {
+      const lessonLower = String(v.sourceLesson).toLowerCase();
+      for (let i = 0; i < processedLookup.list.length; i++) {
+        const pf = processedLookup.list[i];
+        if (!pf.fileId) continue;
+        const titleMatch = pf.lessonTitle && lessonLower.indexOf(pf.lessonTitle.toLowerCase()) !== -1;
+        const nameMatch = pf.fileName && lessonLower.indexOf(pf.fileName.toLowerCase()) !== -1;
+        if (titleMatch || nameMatch) {
+          fileId = pf.fileId;
+          fileName = pf.fileName;
+          break;
+        }
+      }
+    }
+  }
+
+  return {
+    sourceFileId: fileId,
+    sourceFileName: fileName,
+    sourceFileUrl: buildDriveFileUrl(fileId)
+  };
+}
+
+function toApiCard(v, isNew, processedLookup) {
+  const src = resolveCardSource(v, processedLookup);
   return {
     id: v.id,
     term: v.term,
@@ -1330,6 +1547,9 @@ function toApiCard(v, isNew) {
     quizAnswer: v.quizAnswer,
     quizDistractors: Array.isArray(v.quizDistractors) ? v.quizDistractors : [],
     sourceLesson: v.sourceLesson,
+    sourceFileId: src.sourceFileId,
+    sourceFileName: src.sourceFileName,
+    sourceFileUrl: src.sourceFileUrl,
     isNew: Boolean(isNew),
     box: v.box,
     lapses: v.lapses,
@@ -1358,6 +1578,7 @@ function buildAndSaveDailySession(ss, newLessonCardIds, lessonTitle, todayStr) {
       generatedAt: generatedAt,
       newCount: 0,
       reviewCount: 0,
+      sources: [],
       cards: []
     };
   }
@@ -1449,8 +1670,9 @@ function buildAndSaveDailySession(ss, newLessonCardIds, lessonTitle, todayStr) {
   });
   saveDailySessionRows(ss, sessionRows);
 
+  const processedLookup = buildProcessedLookup(ss);
   const apiCards = orderedEntries.map(function (entry) {
-    return toApiCard(entry.card, entry.isNew);
+    return toApiCard(entry.card, entry.isNew, processedLookup);
   });
 
   return {
@@ -1460,6 +1682,7 @@ function buildAndSaveDailySession(ss, newLessonCardIds, lessonTitle, todayStr) {
     generatedAt: generatedAt,
     newCount: selectedNew.length,
     reviewCount: selectedReview.length,
+    sources: collectSessionSources(apiCards, processedLookup),
     cards: apiCards
   };
 }
@@ -1483,6 +1706,7 @@ function getOrBuildTodaySession() {
 
     if (firstDate === todayStr) {
       const vocabStore = loadVocabularyStore(ss);
+      const processedLookup = buildProcessedLookup(ss);
       const mode = String(values[0][1] || 'review_only');
       const lessonTitle = String(values[0][2] || '');
       const generatedAt = String(values[0][3] || getNowIsoWarsaw());
@@ -1499,7 +1723,7 @@ function getOrBuildTodaySession() {
 
         const isNew = values[i][5] === true || String(values[i][5]).toUpperCase() === 'TRUE';
         if (isNew) newCount++; else reviewCount++;
-        cards.push(toApiCard(vocab, isNew));
+        cards.push(toApiCard(vocab, isNew, processedLookup));
       }
 
       if (cards.length > 0) {
@@ -1510,6 +1734,7 @@ function getOrBuildTodaySession() {
           generatedAt: generatedAt,
           newCount: newCount,
           reviewCount: reviewCount,
+          sources: collectSessionSources(cards, processedLookup),
           cards: cards
         };
       }
@@ -1702,6 +1927,76 @@ function loadProcessedFilesMap(ss) {
   return map;
 }
 
+function buildProcessedLookup(ss) {
+  const byId = loadProcessedFilesMap(ss);
+  const list = Object.keys(byId).map(function (k) { return byId[k]; });
+  list.sort(function (a, b) {
+    return String(b.processedAt || '').localeCompare(String(a.processedAt || ''));
+  });
+  return { byId: byId, list: list };
+}
+
+function loadRecentSources(ss, limit) {
+  const lookup = buildProcessedLookup(ss);
+  const maxItems = limit || 15;
+  return lookup.list.slice(0, maxItems).map(function (pf) {
+    return {
+      fileId: pf.fileId,
+      fileName: pf.fileName,
+      folder: pf.folder,
+      mimeType: pf.mimeType,
+      processedAt: pf.processedAt,
+      lessonTitle: pf.lessonTitle,
+      cardsExtracted: pf.cardsExtracted,
+      status: pf.status,
+      notes: pf.notes,
+      fileUrl: buildDriveFileUrl(pf.fileId)
+    };
+  });
+}
+
+function collectSessionSources(apiCards, processedLookup) {
+  const sources = [];
+  const seenIds = {};
+
+  for (let i = 0; i < apiCards.length; i++) {
+    const c = apiCards[i];
+    if (!c.sourceFileId || seenIds[c.sourceFileId]) continue;
+    seenIds[c.sourceFileId] = true;
+    const pf = (processedLookup && processedLookup.byId[c.sourceFileId]) || null;
+    sources.push({
+      fileId: c.sourceFileId,
+      fileName: (pf && pf.fileName) || c.sourceFileName || c.sourceLesson || 'Plik źródłowy',
+      folder: (pf && pf.folder) || '',
+      mimeType: (pf && pf.mimeType) || '',
+      lessonTitle: (pf && pf.lessonTitle) || '',
+      cardsExtracted: (pf && pf.cardsExtracted) || 0,
+      processedAt: (pf && pf.processedAt) || '',
+      fileUrl: c.sourceFileUrl || buildDriveFileUrl(c.sourceFileId)
+    });
+  }
+
+  if (sources.length === 0 && processedLookup && processedLookup.list.length > 0) {
+    for (let i = 0; i < processedLookup.list.length && sources.length < 3; i++) {
+      const pf = processedLookup.list[i];
+      if (!pf.fileId || seenIds[pf.fileId] || pf.status !== 'OK') continue;
+      seenIds[pf.fileId] = true;
+      sources.push({
+        fileId: pf.fileId,
+        fileName: pf.fileName,
+        folder: pf.folder,
+        mimeType: pf.mimeType,
+        lessonTitle: pf.lessonTitle,
+        cardsExtracted: pf.cardsExtracted,
+        processedAt: pf.processedAt,
+        fileUrl: buildDriveFileUrl(pf.fileId)
+      });
+    }
+  }
+
+  return sources;
+}
+
 function recordProcessedFile(ss, processedMap, entry) {
   const sheet = ss.getSheetByName(SHEETS.PROCESSED_FILES);
   const rowValues = [
@@ -1803,21 +2098,11 @@ function areFoldersReady() {
 }
 
 function ensureAllSheetsExist(ss) {
-  if (!ss.getSheetByName(SHEETS.VOCABULARY)) {
-    ensureSheetWithHeaders(ss, SHEETS.VOCABULARY, SHEET_HEADERS.Vocabulary, '#1e3a8a');
-  }
-  if (!ss.getSheetByName(SHEETS.DAILY_SESSION)) {
-    ensureSheetWithHeaders(ss, SHEETS.DAILY_SESSION, SHEET_HEADERS.DailySession, '#0f766e');
-  }
-  if (!ss.getSheetByName(SHEETS.PROCESSED_FILES)) {
-    ensureSheetWithHeaders(ss, SHEETS.PROCESSED_FILES, SHEET_HEADERS.ProcessedFiles, '#475569');
-  }
-  if (!ss.getSheetByName(SHEETS.CONFIG)) {
-    ensureSheetWithHeaders(ss, SHEETS.CONFIG, SHEET_HEADERS.Config, '#7c3aed');
-  }
-  if (!ss.getSheetByName(SHEETS.LOGS)) {
-    ensureSheetWithHeaders(ss, SHEETS.LOGS, SHEET_HEADERS.Logs, '#334155');
-  }
+  ensureSheetWithHeaders(ss, SHEETS.VOCABULARY, SHEET_HEADERS.Vocabulary, '#1e3a8a');
+  ensureSheetWithHeaders(ss, SHEETS.DAILY_SESSION, SHEET_HEADERS.DailySession, '#0f766e');
+  ensureSheetWithHeaders(ss, SHEETS.PROCESSED_FILES, SHEET_HEADERS.ProcessedFiles, '#475569');
+  ensureSheetWithHeaders(ss, SHEETS.CONFIG, SHEET_HEADERS.Config, '#7c3aed');
+  ensureSheetWithHeaders(ss, SHEETS.LOGS, SHEET_HEADERS.Logs, '#334155');
 }
 
 function ensureSheetWithHeaders(ss, name, headers, headerColor) {
@@ -1827,16 +2112,23 @@ function ensureSheetWithHeaders(ss, name, headers, headerColor) {
   }
   const headerRange = sheet.getRange(1, 1, 1, headers.length);
   const existingHeader = headerRange.getValues()[0];
-  const needsHeaders = !existingHeader[0];
+  let changed = false;
 
-  if (needsHeaders) {
-    headerRange.setValues([headers]);
+  for (let i = 0; i < headers.length; i++) {
+    if (!String(existingHeader[i] || '').trim()) {
+      existingHeader[i] = headers[i];
+      changed = true;
+    }
   }
-  headerRange
-    .setFontWeight('bold')
-    .setBackground(headerColor)
-    .setFontColor('#ffffff');
-  sheet.setFrozenRows(1);
+
+  if (changed) {
+    headerRange.setValues([existingHeader]);
+    headerRange
+      .setFontWeight('bold')
+      .setBackground(headerColor)
+      .setFontColor('#ffffff');
+    sheet.setFrozenRows(1);
+  }
 
   return sheet;
 }

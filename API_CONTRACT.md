@@ -39,6 +39,9 @@ Project root: `C:\Users\natan\.gemini\antigravity\scratch\niemiecki-trening-pwa`
   "quizAnswer": "Entwicklung",
   "quizDistractors": ["Entscheidung", "Erfahrung", "Erklärung"],
   "sourceLesson": "2026-11-30 Notability: Medien & Technik",
+  "sourceFileId": "1AbCdEfGhIjKlMnOpQrStUvWxYz",
+  "sourceFileName": "2026-11-30_Medien.pdf",
+  "sourceFileUrl": "https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUvWxYz/view",
   "isNew": true,
   "box": 1,
   "lapses": 0,
@@ -64,6 +67,18 @@ Returns today's active daily session:
     "generatedAt": "2026-11-30T15:41:02+01:00",
     "newCount": 14,
     "reviewCount": 6,
+    "sources": [
+      {
+        "fileId": "1AbCdEf...",
+        "fileName": "2026-11-30_Medien.pdf",
+        "folder": "Notability",
+        "mimeType": "application/pdf",
+        "lessonTitle": "Medien & Technik",
+        "cardsExtracted": 14,
+        "processedAt": "2026-11-30T15:41:02+01:00",
+        "fileUrl": "https://drive.google.com/file/d/1AbCdEf.../view"
+      }
+    ],
     "cards": [ /* Card[] */ ]
   },
   "stats": {
@@ -71,7 +86,8 @@ Returns today's active daily session:
     "masteredCount": 54,
     "streakDays": 6,
     "lastSyncAt": "2026-11-30T15:41:02+01:00"
-  }
+  },
+  "recentFiles": [ /* Processed source files with fileUrl */ ]
 }
 ```
 - `mode`: `"lesson_plus_review"` | `"review_only"` | `"empty"`.
@@ -106,4 +122,15 @@ Payload:
 Saves the photo into the `Zeszyt` Google Drive folder and (when `syncAfter: true`) immediately runs `syncDailyLesson()`, returning `{ "ok": true, "fileId": "...", "session": { ... }, "stats": { ... } }`.
 
 ### 5. `GET ?action=health&pin=...`
-Returns `{ "ok": true, "version": "1.0.0", "timezone": "Europe/Warsaw", "hasGeminiKey": true, "foldersReady": true }`.
+Returns `{ "ok": true, "version": "1.1.0", "timezone": "Europe/Warsaw", "hasGeminiKey": true, "foldersReady": true }`.
+
+### 6. `GET ?action=getSources&pin=...`
+Returns `{ "ok": true, "files": [ /* up to 25 recent processed files with fileUrl */ ] }`.
+
+### 7. `POST` `action: "updateCard"`
+Payload: `{ "id": "...", "term": "...", "article": "der|die|das|", "plural": "...", "partOfSpeech": "noun|verb|adj|phrase|grammar", "verbForms": "...", "translationPl": "...", "exampleDe": "...", "examplePl": "...", "cardType": "vocab|grammar", "grammarNote": "...", "quizSentence": "...", "quizAnswer": "..." }`.
+Updates the card in `Vocabulary` sheet and returns `{ "ok": true, "card": { ... }, "session": { ... }, "stats": { ... }, "recentFiles": [ ... ] }`.
+
+### 8. `POST` `action: "deleteCard"`
+Payload: `{ "id": "..." }`.
+Removes the card from `Vocabulary` and today's `DailySession` sheets, returning `{ "ok": true, "deletedId": "...", "session": { ... }, "stats": { ... }, "recentFiles": [ ... ] }`.

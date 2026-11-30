@@ -13,6 +13,7 @@
     DIRECTION: 'dsd_b2_direction',
     SESSION_CACHE: 'dsd_b2_session_cache',
     STATS_CACHE: 'dsd_b2_stats_cache',
+    SOURCES_CACHE: 'dsd_b2_sources_cache',
     REVIEW_QUEUE: 'dsd_b2_review_queue',
     PROGRESS: 'dsd_b2_local_progress'
   };
@@ -34,6 +35,16 @@
     generatedAt: new Date().toISOString(),
     newCount: 10,
     reviewCount: 4,
+    sources: [
+      {
+        fileId: '',
+        fileName: 'Demo_Medien_Umwelt_DSD_B2.pdf',
+        folder: 'Notability',
+        lessonTitle: 'Medien, Umwelt & DSD B2 Grammatik (Demo)',
+        cardsExtracted: 14,
+        fileUrl: ''
+      }
+    ],
     cards: [
       {
         id: 'demo_1',
@@ -344,6 +355,7 @@
 
     session: null,
     stats: null,
+    recentFiles: [],
     isDemo: false,
 
     // Flashcards deck state
@@ -355,6 +367,11 @@
     // Per-session progress tracking
     reviewedMap: {}, // { [cardId]: true (knew) | false (repeat) }
     trickyIds: new Set(),
+    showAllCards: false,
+
+    // Edit modal state
+    editingCardId: null,
+    deleteConfirmArmed: false,
 
     // Quiz state
     quizCards: [],
@@ -387,6 +404,7 @@
     // Flashcards
     modeBadge: $('session-mode-badge'),
     lessonTitle: $('session-lesson-title'),
+    sessionSourcesBar: $('session-sources-bar'),
     btnDirection: $('btn-direction-toggle'),
     directionLabel: $('direction-label'),
     drillBanner: $('drill-banner'),
@@ -403,6 +421,7 @@
     fcFrontTerm: $('fc-front-term'),
     btnTtsFront: $('btn-tts-front'),
     fcBackPills: $('fc-back-pills'),
+    btnEditCard: $('btn-edit-card'),
     btnTtsBackTerm: $('btn-tts-back-term'),
     fcBackPrimary: $('fc-back-primary'),
     fcBackSecondary: $('fc-back-secondary'),
@@ -413,6 +432,7 @@
     fcExampleDe: $('fc-example-de'),
     fcExamplePl: $('fc-example-pl'),
     btnTtsExample: $('btn-tts-example'),
+    fcSourceRow: $('fc-source-row'),
     btnRepeat: $('btn-repeat'),
     btnKnow: $('btn-know'),
     fcComplete: $('fc-complete'),
@@ -457,6 +477,8 @@
     btnTrickyDrill: $('btn-tricky-drill'),
     trickyList: $('tricky-list'),
     trickyEmptyMsg: $('tricky-empty-msg'),
+    btnToggleAllCards: $('btn-toggle-all-cards'),
+    allCardsList: $('all-cards-list'),
     quizletCountBadge: $('quizlet-count-badge'),
     btnCopyQuizlet: $('btn-copy-quizlet'),
     btnToggleTsv: $('btn-toggle-tsv-preview'),
@@ -476,6 +498,8 @@
     btnFetchSession: $('btn-fetch-session'),
     btnFlushQueue: $('btn-flush-queue'),
     syncStatus: $('sync-status'),
+    sourcesList: $('sources-list'),
+    sourcesEmptyMsg: $('sources-empty-msg'),
     inputPhoto: $('input-notebook-photo'),
     photoPreviewWrap: $('photo-preview-wrap'),
     photoPreviewImg: $('photo-preview-img'),
@@ -483,7 +507,28 @@
     photoStatus: $('photo-status'),
     themeModeDesc: $('theme-mode-desc'),
     btnThemeToggle: $('btn-theme-toggle'),
-    btnLoadDemo: $('btn-load-demo')
+    btnLoadDemo: $('btn-load-demo'),
+
+    // Edit modal
+    editModal: $('edit-card-modal'),
+    btnCloseEditModal: $('btn-close-edit-modal'),
+    editCardForm: $('edit-card-form'),
+    editSourceInfo: $('edit-source-info'),
+    editTerm: $('edit-term'),
+    editArticle: $('edit-article'),
+    editPos: $('edit-pos'),
+    editTranslationPl: $('edit-translation-pl'),
+    editPlural: $('edit-plural'),
+    editVerbForms: $('edit-verb-forms'),
+    editExampleDe: $('edit-example-de'),
+    editExamplePl: $('edit-example-pl'),
+    editGrammarNote: $('edit-grammar-note'),
+    editQuizSentence: $('edit-quiz-sentence'),
+    editQuizAnswer: $('edit-quiz-answer'),
+    editModalStatus: $('edit-modal-status'),
+    btnDeleteCard: $('btn-delete-card'),
+    btnCancelEdit: $('btn-cancel-edit'),
+    btnSaveEdit: $('btn-save-edit')
   };
 
   /* ------------------------------------------------------------------------
@@ -750,31 +795,57 @@
     }
   }
 
-  function applySessionData(session, stats, isDemo) {
-    state.session = session || { date: '', mode: 'empty', lessonTitle: 'Brak sesji', cards: [] };
+  function applySessionData(session, stats, isDemo, recentFiles, options) {
+    const opts = options || {};
+    state.session = session || { date: '', mode: 'empty', lessonTitle: 'Brak sesji', sources: [], cards: [] };
     state.stats = stats || state.stats || { totalVocab: 0, masteredCount: 0, streakDays: 0, lastSyncAt: '' };
     state.isDemo = Boolean(isDemo);
-    state.isDrillMode = false;
 
-    restoreLocalProgress(state.session);
+    if (Array.isArray(recentFiles)) {
+      state.recentFiles = recentFiles;
+    } else if (state.isDemo) {
+      state.recentFiles = Array.isArray(state.session.sources) ? state.session.sources.slice() : [];
+    }
 
-    state.deck = Array.isArray(state.session.cards) ? state.session.cards.slice() : [];
-    state.deckIndex = 0;
-    state.isFlipped = false;
+    if (!opts.preservePosition) {
+      state.isDrillMode = false;
+      restoreLocalProgress(state.session);
+      state.deck = Array.isArray(state.session.cards) ? state.session.cards.slice() : [];
+      state.deckIndex = 0;
+      state.isFlipped = false;
+    } else {
+      const cardsById = new Map((state.session.cards || []).map((c) => [c.id, c]));
+      state.deck = state.deck
+        .map((c) => cardsById.get(c.id))
+        .filter(Boolean);
+      if (state.deckIndex >= state.deck.length && state.deck.length > 0) {
+        state.deckIndex = state.deck.length - 1;
+      }
+    }
 
     if (!state.isDemo) {
       safeWriteJSON(STORAGE_KEYS.SESSION_CACHE, state.session);
       safeWriteJSON(STORAGE_KEYS.STATS_CACHE, state.stats);
+      safeWriteJSON(STORAGE_KEYS.SOURCES_CACHE, state.recentFiles);
     }
 
-    initQuiz();
+    if (!opts.skipQuizReset) {
+      initQuiz();
+    } else {
+      const cardsById = new Map((state.session.cards || []).map((c) => [c.id, c]));
+      state.quizCards = state.quizCards.map((c) => cardsById.get(c.id)).filter(Boolean);
+      if (state.quizIndex > state.quizCards.length) {
+        state.quizIndex = state.quizCards.length;
+      }
+      renderQuiz();
+    }
     renderAll();
   }
 
   function loadDemoSession() {
     const clonedSession = JSON.parse(JSON.stringify(DEMO_SESSION));
     const clonedStats = JSON.parse(JSON.stringify(DEMO_STATS));
-    applySessionData(clonedSession, clonedStats, true);
+    applySessionData(clonedSession, clonedStats, true, clonedSession.sources);
     showToast('Załadowano Tryb Demo (14 kart DSD B2).');
   }
 
@@ -894,11 +965,47 @@
     return state.deck[state.deckIndex];
   }
 
+  function renderSessionSources() {
+    const bar = dom.sessionSourcesBar;
+    if (!bar) return;
+    bar.textContent = '';
+
+    const sources = (state.session && Array.isArray(state.session.sources)) ? state.session.sources : [];
+    if (sources.length === 0) {
+      bar.classList.add('is-hidden');
+      return;
+    }
+
+    sources.slice(0, 3).forEach((src) => {
+      const isPdf = String(src.mimeType || '').includes('pdf') || String(src.fileName || '').toLowerCase().endsWith('.pdf');
+      const label = (isPdf ? '📄 ' : '🖼️ ') + (src.fileName || src.lessonTitle || 'Źródło');
+
+      if (src.fileUrl) {
+        const link = document.createElement('a');
+        link.className = 'source-chip';
+        link.href = src.fileUrl;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        link.textContent = `${label} ↗`;
+        link.title = `Otwórz oryginał na Google Drive (${src.folder || 'Drive'})`;
+        bar.appendChild(link);
+      } else {
+        const chip = document.createElement('span');
+        chip.className = 'source-chip source-chip-static';
+        chip.textContent = label;
+        bar.appendChild(chip);
+      }
+    });
+
+    bar.classList.remove('is-hidden');
+  }
+
   function renderSessionHeader() {
     const s = state.session;
     if (!s) return;
 
     dom.lessonTitle.textContent = s.lessonTitle || 'Dzisiejsza sesja DSD B2';
+    renderSessionSources();
 
     dom.modeBadge.className = 'badge';
     if (state.isDrillMode) {
@@ -1020,6 +1127,37 @@
     } else {
       dom.fcExampleBox.classList.add('is-hidden');
     }
+
+    renderCardSource(card);
+  }
+
+  function renderCardSource(card) {
+    const row = dom.fcSourceRow;
+    if (!row) return;
+    row.textContent = '';
+
+    const sourceLabel = card.sourceFileName || card.sourceLesson || '';
+    if (!sourceLabel && !card.sourceFileUrl) {
+      row.classList.add('is-hidden');
+      return;
+    }
+
+    const textSpan = document.createElement('span');
+    textSpan.textContent = `Źródło: ${sourceLabel || 'Plik na Drive'}`;
+    row.appendChild(textSpan);
+
+    if (card.sourceFileUrl) {
+      const link = document.createElement('a');
+      link.className = 'card-source-link';
+      link.href = card.sourceFileUrl;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.textContent = 'Otwórz PDF / zdjęcie ↗';
+      link.addEventListener('click', (e) => e.stopPropagation());
+      row.appendChild(link);
+    }
+
+    row.classList.remove('is-hidden');
   }
 
   function flipCard() {
@@ -1069,7 +1207,7 @@
 
     dom.fcWrapper.addEventListener('touchstart', (e) => {
       if (e.touches.length !== 1 || state.isBusy) return;
-      if (e.target.closest('button')) return;
+      if (e.target.closest('button') || e.target.closest('a')) return;
       startX = e.touches[0].clientX;
       startY = e.touches[0].clientY;
       dx = 0;
@@ -1391,6 +1529,70 @@
     const { tsv, count } = buildQuizletTsv(allCards);
     dom.quizletCountBadge.textContent = `${count} kart`;
     dom.quizletTextarea.value = tsv;
+
+    renderAllCardsList(allCards);
+  }
+
+  function renderAllCardsList(allCards) {
+    if (!dom.allCardsList || !dom.btnToggleAllCards) return;
+    dom.btnToggleAllCards.textContent = state.showAllCards ? `Ukryj (${allCards.length})` : `Pokaż (${allCards.length})`;
+    dom.allCardsList.classList.toggle('is-hidden', !state.showAllCards);
+
+    if (!state.showAllCards) return;
+
+    dom.allCardsList.textContent = '';
+    if (!allCards || allCards.length === 0) {
+      const emptyNote = document.createElement('p');
+      emptyNote.className = 'muted-text-sm';
+      emptyNote.textContent = 'Brak fiszek w bieżącej sesji.';
+      dom.allCardsList.appendChild(emptyNote);
+      return;
+    }
+
+    allCards.forEach((card) => {
+      const item = document.createElement('div');
+      item.className = 'tricky-item';
+
+      const textWrap = document.createElement('div');
+      textWrap.className = 'tricky-item-text';
+
+      const termEl = document.createElement('span');
+      termEl.className = 'tricky-term';
+      renderStyledGermanTerm(termEl, card.term, card.article);
+
+      const plEl = document.createElement('span');
+      plEl.className = 'tricky-pl';
+      const srcTag = card.sourceFileName || card.sourceLesson || '';
+      plEl.textContent = srcTag ? `${card.translationPl} • ${srcTag}` : (card.translationPl || '');
+
+      textWrap.appendChild(termEl);
+      textWrap.appendChild(plEl);
+
+      const actionsWrap = document.createElement('div');
+      actionsWrap.className = 'all-card-actions';
+
+      if (card.sourceFileUrl) {
+        const pdfLink = document.createElement('a');
+        pdfLink.className = 'btn btn-ghost btn-sm';
+        pdfLink.href = card.sourceFileUrl;
+        pdfLink.target = '_blank';
+        pdfLink.rel = 'noopener noreferrer';
+        pdfLink.textContent = 'Plik ↗';
+        pdfLink.title = `Otwórz źródło: ${card.sourceFileName || 'Google Drive'}`;
+        actionsWrap.appendChild(pdfLink);
+      }
+
+      const editBtn = document.createElement('button');
+      editBtn.type = 'button';
+      editBtn.className = 'btn btn-secondary btn-sm';
+      editBtn.textContent = 'Edytuj';
+      editBtn.addEventListener('click', () => openEditModal(card.id));
+      actionsWrap.appendChild(editBtn);
+
+      item.appendChild(textWrap);
+      item.appendChild(actionsWrap);
+      dom.allCardsList.appendChild(item);
+    });
   }
 
   async function copyQuizletTsv() {
@@ -1475,6 +1677,64 @@
     const modeNote = state.isDemo ? ' (Tryb Demo)' : '';
     dom.syncMetaInfo.textContent = `Ostatnia synchronizacja: ${formatDateTime(lastSync)}${modeNote}`;
     updateQueueButton();
+    renderSettingsSources();
+  }
+
+  function renderSettingsSources() {
+    if (!dom.sourcesList || !dom.sourcesEmptyMsg) return;
+    dom.sourcesList.textContent = '';
+
+    const files = Array.isArray(state.recentFiles) && state.recentFiles.length > 0
+      ? state.recentFiles
+      : ((state.session && Array.isArray(state.session.sources)) ? state.session.sources : []);
+
+    if (files.length === 0) {
+      dom.sourcesEmptyMsg.classList.remove('is-hidden');
+      return;
+    }
+
+    dom.sourcesEmptyMsg.classList.add('is-hidden');
+    files.forEach((pf) => {
+      const isPdf = String(pf.mimeType || '').includes('pdf') || String(pf.fileName || '').toLowerCase().endsWith('.pdf');
+      const icon = isPdf ? '📄' : '🖼️';
+      const el = document.createElement(pf.fileUrl ? 'a' : 'div');
+      el.className = 'source-item';
+      if (pf.fileUrl) {
+        el.href = pf.fileUrl;
+        el.target = '_blank';
+        el.rel = 'noopener noreferrer';
+      }
+
+      const main = document.createElement('div');
+      main.className = 'source-item-main';
+
+      const title = document.createElement('span');
+      title.className = 'source-item-title';
+      title.textContent = `${icon} ${pf.fileName || pf.lessonTitle || 'Plik źródłowy'}`;
+
+      const meta = document.createElement('span');
+      meta.className = 'source-item-meta';
+      const parts = [];
+      if (pf.folder) parts.push(pf.folder);
+      if (pf.lessonTitle && pf.lessonTitle !== pf.fileName) parts.push(pf.lessonTitle);
+      if (typeof pf.cardsExtracted === 'number' && pf.cardsExtracted > 0) parts.push(`${pf.cardsExtracted} fiszek`);
+      if (pf.processedAt) parts.push(formatDateTime(pf.processedAt));
+      if (pf.status && pf.status !== 'OK') parts.push(`Status: ${pf.status}`);
+      meta.textContent = parts.join(' • ') || 'Źródło lekcji';
+
+      main.appendChild(title);
+      main.appendChild(meta);
+      el.appendChild(main);
+
+      if (pf.fileUrl) {
+        const action = document.createElement('span');
+        action.className = 'source-item-action';
+        action.textContent = 'Otwórz ↗';
+        el.appendChild(action);
+      }
+
+      dom.sourcesList.appendChild(el);
+    });
   }
 
   function saveApiSettings() {
@@ -1516,7 +1776,7 @@
 
     try {
       const data = await apiGet('getSession');
-      applySessionData(data.session, data.stats, false);
+      applySessionData(data.session, data.stats, false, data.recentFiles);
       if (!silent) {
         const count = (data.session && data.session.cards) ? data.session.cards.length : 0;
         setStatusBox(dom.syncStatus, `Pobrano sesję: „${data.session.lessonTitle || 'Dzisiaj'}” (${count} kart).`, 'ok');
@@ -1544,7 +1804,7 @@
     try {
       await flushReviewQueue(true);
       const data = await apiPost('triggerSync', { force: false });
-      applySessionData(data.session, data.stats, false);
+      applySessionData(data.session, data.stats, false, data.recentFiles);
       const s = data.session || {};
       const total = Array.isArray(s.cards) ? s.cards.length : 0;
       setStatusBox(
@@ -1647,7 +1907,7 @@
       });
 
       if (data.session) {
-        applySessionData(data.session, data.stats, false);
+        applySessionData(data.session, data.stats, false, data.recentFiles);
       }
 
       const cardCount = data.session && Array.isArray(data.session.cards) ? data.session.cards.length : 0;
@@ -1661,6 +1921,190 @@
       setStatusBox(dom.photoStatus, `Błąd wysyłania zdjęcia: ${err.message}`, 'err');
     } finally {
       dom.inputPhoto.value = '';
+    }
+  }
+
+  /* ------------------------------------------------------------------------
+     Edit & Delete Flashcard Modal
+     ------------------------------------------------------------------------ */
+  function resetDeleteConfirmation() {
+    state.deleteConfirmArmed = false;
+    if (dom.btnDeleteCard) {
+      dom.btnDeleteCard.classList.remove('is-armed');
+      dom.btnDeleteCard.textContent = 'Usuń fiszkę';
+    }
+  }
+
+  function openEditModal(cardId) {
+    const cards = (state.session && Array.isArray(state.session.cards)) ? state.session.cards : [];
+    const card = cards.find((c) => c.id === cardId);
+    if (!card || !dom.editModal) return;
+
+    state.editingCardId = card.id;
+    resetDeleteConfirmation();
+    dom.editModalStatus.classList.add('is-hidden');
+
+    dom.editTerm.value = card.term || '';
+    dom.editArticle.value = card.article || '';
+    dom.editPos.value = card.partOfSpeech || (card.cardType === 'grammar' ? 'grammar' : 'phrase');
+    dom.editTranslationPl.value = card.translationPl || '';
+    dom.editPlural.value = card.plural || '';
+    dom.editVerbForms.value = card.verbForms || '';
+    dom.editExampleDe.value = card.exampleDe || '';
+    dom.editExamplePl.value = card.examplePl || '';
+    dom.editGrammarNote.value = card.grammarNote || '';
+    dom.editQuizSentence.value = card.quizSentence || '';
+    dom.editQuizAnswer.value = card.quizAnswer || '';
+
+    dom.editSourceInfo.textContent = '';
+    const srcLabel = card.sourceFileName || card.sourceLesson || '';
+    if (srcLabel || card.sourceFileUrl) {
+      const span = document.createElement('span');
+      span.textContent = `Źródło: ${srcLabel || 'Google Drive'}`;
+      dom.editSourceInfo.appendChild(span);
+      if (card.sourceFileUrl) {
+        const a = document.createElement('a');
+        a.className = 'card-source-link';
+        a.href = card.sourceFileUrl;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        a.textContent = 'Otwórz PDF / zdjęcie ↗';
+        dom.editSourceInfo.appendChild(a);
+      }
+      dom.editSourceInfo.classList.remove('is-hidden');
+    } else {
+      dom.editSourceInfo.classList.add('is-hidden');
+    }
+
+    dom.editModal.classList.remove('is-hidden');
+    dom.editTerm.focus();
+  }
+
+  function closeEditModal() {
+    if (!dom.editModal) return;
+    dom.editModal.classList.add('is-hidden');
+    state.editingCardId = null;
+    resetDeleteConfirmation();
+  }
+
+  async function handleSaveCardEdit(e) {
+    e.preventDefault();
+    if (!state.editingCardId) return;
+
+    const term = dom.editTerm.value.trim();
+    const translationPl = dom.editTranslationPl.value.trim();
+    if (!term || !translationPl) {
+      setStatusBox(dom.editModalStatus, 'Wpisz słówko niemieckie oraz polskie tłumaczenie.', 'err');
+      return;
+    }
+
+    const pos = dom.editPos.value || 'phrase';
+    const updatedFields = {
+      id: state.editingCardId,
+      term,
+      article: dom.editArticle.value || '',
+      partOfSpeech: pos,
+      cardType: pos === 'grammar' ? 'grammar' : 'vocab',
+      translationPl,
+      plural: dom.editPlural.value.trim(),
+      verbForms: dom.editVerbForms.value.trim(),
+      exampleDe: dom.editExampleDe.value.trim(),
+      examplePl: dom.editExamplePl.value.trim(),
+      grammarNote: dom.editGrammarNote.value.trim(),
+      quizSentence: dom.editQuizSentence.value.trim(),
+      quizAnswer: dom.editQuizAnswer.value.trim()
+    };
+
+    if (state.isDemo || !isApiConfigured()) {
+      const idx = state.session.cards.findIndex((c) => c.id === state.editingCardId);
+      if (idx !== -1) {
+        state.session.cards[idx] = { ...state.session.cards[idx], ...updatedFields };
+      }
+      applySessionData(state.session, state.stats, state.isDemo, state.recentFiles, {
+        preservePosition: true,
+        skipQuizReset: true
+      });
+      closeEditModal();
+      showToast('Zapisano zmiany w trybie lokalnym.');
+      return;
+    }
+
+    dom.btnSaveEdit.disabled = true;
+    dom.btnDeleteCard.disabled = true;
+    setStatusBox(dom.editModalStatus, 'Zapisywanie zmian w Google Sheets...', '');
+
+    try {
+      const res = await apiPost('updateCard', updatedFields);
+      if (res.session) {
+        applySessionData(res.session, res.stats, false, res.recentFiles, {
+          preservePosition: true,
+          skipQuizReset: true
+        });
+      }
+      closeEditModal();
+      showToast('Zapisano zmiany fiszki w Google Sheets.');
+    } catch (err) {
+      setStatusBox(dom.editModalStatus, `Błąd zapisu: ${err.message}`, 'err');
+    } finally {
+      dom.btnSaveEdit.disabled = false;
+      dom.btnDeleteCard.disabled = false;
+    }
+  }
+
+  async function handleDeleteCard() {
+    if (!state.editingCardId) return;
+
+    if (!state.deleteConfirmArmed) {
+      state.deleteConfirmArmed = true;
+      dom.btnDeleteCard.classList.add('is-armed');
+      dom.btnDeleteCard.textContent = 'Kliknij ponownie, aby usunąć';
+      return;
+    }
+
+    const idToDelete = state.editingCardId;
+
+    if (state.isDemo || !isApiConfigured()) {
+      state.session.cards = (state.session.cards || []).filter((c) => c.id !== idToDelete);
+      state.trickyIds.delete(idToDelete);
+      delete state.reviewedMap[idToDelete];
+      state.reviewQueue = state.reviewQueue.filter((q) => q.id !== idToDelete);
+      saveLocalProgress();
+      saveReviewQueue();
+      applySessionData(state.session, state.stats, state.isDemo, state.recentFiles, {
+        preservePosition: true,
+        skipQuizReset: true
+      });
+      closeEditModal();
+      showToast('Usunięto fiszkę z sesji.');
+      return;
+    }
+
+    dom.btnDeleteCard.disabled = true;
+    dom.btnSaveEdit.disabled = true;
+    setStatusBox(dom.editModalStatus, 'Usuwanie fiszki z Google Sheets...', '');
+
+    try {
+      const res = await apiPost('deleteCard', { id: idToDelete });
+      state.trickyIds.delete(idToDelete);
+      delete state.reviewedMap[idToDelete];
+      state.reviewQueue = state.reviewQueue.filter((q) => q.id !== idToDelete);
+      saveLocalProgress();
+      saveReviewQueue();
+
+      if (res.session) {
+        applySessionData(res.session, res.stats, false, res.recentFiles, {
+          preservePosition: true,
+          skipQuizReset: true
+        });
+      }
+      closeEditModal();
+      showToast('Usunięto fiszkę z Google Sheets.');
+    } catch (err) {
+      resetDeleteConfirmation();
+      setStatusBox(dom.editModalStatus, `Błąd usuwania: ${err.message}`, 'err');
+    } finally {
+      dom.btnDeleteCard.disabled = false;
+      dom.btnSaveEdit.disabled = false;
     }
   }
 
@@ -1688,7 +2132,7 @@
     dom.btnExitDrill.addEventListener('click', exitTrickyDrill);
 
     dom.flashcard.addEventListener('click', (e) => {
-      if (e.target.closest('button')) return;
+      if (e.target.closest('button') || e.target.closest('a')) return;
       flipCard();
     });
 
@@ -1703,6 +2147,12 @@
       e.stopPropagation();
       const card = getCurrentCard();
       if (card) speakGerman(card.term);
+    });
+
+    dom.btnEditCard.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const card = getCurrentCard();
+      if (card) openEditModal(card.id);
     });
 
     dom.btnTtsBackTerm.addEventListener('click', (e) => {
@@ -1735,8 +2185,15 @@
 
     // Desktop keyboard shortcuts (Edge)
     document.addEventListener('keydown', (e) => {
+      if (dom.editModal && !dom.editModal.classList.contains('is-hidden')) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          closeEditModal();
+        }
+        return;
+      }
       if (state.activeTab !== 'flashcards') return;
-      if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
+      if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT')) return;
       if (!getCurrentCard()) return;
 
       if (e.key === 'ArrowLeft') {
@@ -1769,7 +2226,21 @@
 
     // Recap & Quizlet
     dom.btnTrickyDrill.addEventListener('click', startTrickyDrill);
+    dom.btnToggleAllCards.addEventListener('click', () => {
+      state.showAllCards = !state.showAllCards;
+      const allCards = (state.session && Array.isArray(state.session.cards)) ? state.session.cards : [];
+      renderAllCardsList(allCards);
+    });
     dom.btnCopyQuizlet.addEventListener('click', copyQuizletTsv);
+
+    // Edit Modal
+    dom.btnCloseEditModal.addEventListener('click', closeEditModal);
+    dom.btnCancelEdit.addEventListener('click', closeEditModal);
+    dom.editModal.addEventListener('click', (e) => {
+      if (e.target === dom.editModal) closeEditModal();
+    });
+    dom.editCardForm.addEventListener('submit', handleSaveCardEdit);
+    dom.btnDeleteCard.addEventListener('click', handleDeleteCard);
     dom.btnToggleTsv.addEventListener('click', () => {
       dom.quizletFallbackWrap.classList.toggle('is-hidden');
     });
@@ -1835,10 +2306,11 @@
     if (isApiConfigured()) {
       const cachedSession = safeReadJSON(STORAGE_KEYS.SESSION_CACHE, null);
       const cachedStats = safeReadJSON(STORAGE_KEYS.STATS_CACHE, null);
+      const cachedSources = safeReadJSON(STORAGE_KEYS.SOURCES_CACHE, []);
       if (cachedSession && Array.isArray(cachedSession.cards) && cachedSession.cards.length > 0) {
-        applySessionData(cachedSession, cachedStats, false);
+        applySessionData(cachedSession, cachedStats, false, cachedSources);
       } else {
-        applySessionData({ date: '', mode: 'empty', lessonTitle: 'Łączenie z serwerem...', cards: [] }, cachedStats, false);
+        applySessionData({ date: '', mode: 'empty', lessonTitle: 'Łączenie z serwerem...', sources: [], cards: [] }, cachedStats, false, cachedSources);
       }
       fetchCurrentSession(true);
       flushReviewQueue(true);
