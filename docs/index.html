@@ -1,0 +1,453 @@
+<!DOCTYPE html>
+<html lang="pl" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>Niemiecki DSD B2 — Fiszki</title>
+  <meta name="description" content="Szybka powtórka niemieckiego DSD B2 między seriami i 5-minutowe podsumowanie.">
+  <meta name="theme-color" content="#0B0E14" id="meta-theme-color">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="DSD B2">
+  <link rel="manifest" href="./manifest.json">
+  <link rel="icon" type="image/svg+xml" href="./icons/icon.svg">
+  <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Toast notification -->
+    <div id="toast" class="toast" role="status" aria-live="polite" aria-atomic="true"></div>
+
+    <!-- Main scrollable view area -->
+    <main class="main-content" id="main-content">
+
+      <!-- ============================================================
+           TAB 1: FISZKI (DZISIAJ)
+           ============================================================ -->
+      <section id="view-flashcards" class="tab-view is-active" aria-label="Fiszki na dzisiaj">
+        <header class="session-header">
+          <div class="header-top-row">
+            <div class="header-title-wrap">
+              <span id="session-mode-badge" class="badge badge-demo">Tryb Demo</span>
+              <h1 id="session-lesson-title" class="lesson-title">Ładowanie lekcji...</h1>
+            </div>
+            <button type="button" id="btn-direction-toggle" class="pill-toggle" aria-label="Zmień kierunek tłumaczenia">
+              <span id="direction-label">DE → PL</span>
+            </button>
+          </div>
+
+          <div id="drill-banner" class="drill-banner is-hidden">
+            <span>Szybka powtórka trudnych słówek</span>
+            <button type="button" id="btn-exit-drill" class="btn-link">Wróć do całej sesji</button>
+          </div>
+
+          <div class="progress-row">
+            <div class="progress-track" aria-hidden="true">
+              <div id="fc-progress-fill" class="progress-fill" style="width: 0%"></div>
+            </div>
+            <span id="fc-progress-text" class="progress-text">0 / 0</span>
+          </div>
+        </header>
+
+        <!-- Active Flashcard Stage -->
+        <div id="fc-stage" class="fc-stage">
+          <div id="flashcard-wrapper" class="flashcard-wrapper">
+            <div id="swipe-indicator-left" class="swipe-indicator swipe-left" aria-hidden="true">Powtórz</div>
+            <div id="swipe-indicator-right" class="swipe-indicator swipe-right" aria-hidden="true">Umiem</div>
+
+            <article id="flashcard" class="flashcard" tabindex="0" role="button" aria-pressed="false" aria-label="Karta fiszki — dotknij, aby odwrócić">
+              <!-- FRONT FACE -->
+              <div class="card-face card-front">
+                <div class="card-meta-row">
+                  <div id="fc-front-pills" class="pill-group"></div>
+                  <span id="fc-box-badge" class="box-pill">Box 1</span>
+                </div>
+
+                <div class="card-body-center">
+                  <div id="fc-front-term" class="term-display"></div>
+                  <button type="button" id="btn-tts-front" class="btn-tts" aria-label="Odsłuchaj wymowę po niemiecku">
+                    <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                      <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+                      <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+                    </svg>
+                    <span>Wymowa DE</span>
+                  </button>
+                </div>
+
+                <p class="card-hint">Dotknij, aby odwrócić • Przesuń ← Powtórz / → Umiem</p>
+              </div>
+
+              <!-- BACK FACE -->
+              <div class="card-face card-back">
+                <div class="card-meta-row">
+                  <div id="fc-back-pills" class="pill-group"></div>
+                  <button type="button" id="btn-tts-back-term" class="btn-icon-sm" aria-label="Odsłuchaj słówko po niemiecku">
+                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                      <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+                    </svg>
+                  </button>
+                </div>
+
+                <div class="card-back-content">
+                  <div id="fc-back-primary" class="back-primary"></div>
+                  <div id="fc-back-secondary" class="back-secondary"></div>
+
+                  <div id="fc-forms-block" class="detail-chips is-hidden"></div>
+
+                  <div id="fc-grammar-box" class="grammar-box is-hidden">
+                    <span class="grammar-label">Gramatyka</span>
+                    <p id="fc-grammar-text"></p>
+                  </div>
+
+                  <div id="fc-example-box" class="example-box is-hidden">
+                    <div class="example-header">
+                      <span class="example-label">Przykład w zdaniu</span>
+                      <button type="button" id="btn-tts-example" class="btn-icon-sm" aria-label="Odsłuchaj przykład po niemiecku">
+                        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                          <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+                        </svg>
+                      </button>
+                    </div>
+                    <p id="fc-example-de" class="example-de"></p>
+                    <p id="fc-example-pl" class="example-pl"></p>
+                  </div>
+                </div>
+              </div>
+            </article>
+          </div>
+
+          <!-- Huge thumb-friendly action buttons -->
+          <div class="fc-actions">
+            <button type="button" id="btn-repeat" class="btn-action btn-repeat">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="1 4 1 10 7 10"></polyline>
+                <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"></path>
+              </svg>
+              <span>Powtórz</span>
+            </button>
+            <button type="button" id="btn-know" class="btn-action btn-know">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="20 6 9 17 4 12"></polyline>
+              </svg>
+              <span>Umiem</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Flashcards Complete State -->
+        <div id="fc-complete" class="empty-state is-hidden">
+          <div class="empty-icon success-icon" aria-hidden="true">✓</div>
+          <h2 id="fc-complete-title">Seria fiszek ukończona!</h2>
+          <p id="fc-complete-sub" class="muted-text"></p>
+          <div class="stack-actions">
+            <button type="button" id="btn-goto-quiz" class="btn btn-primary btn-lg">Przejdź do Quizu (Kontekst)</button>
+            <button type="button" id="btn-goto-recap" class="btn btn-secondary btn-lg">Podsumowanie (5 min) &amp; Quizlet</button>
+            <button type="button" id="btn-restart-deck" class="btn btn-ghost">Powtórz talię od początku</button>
+          </div>
+        </div>
+
+        <!-- Empty Session State -->
+        <div id="fc-empty" class="empty-state is-hidden">
+          <div class="empty-icon" aria-hidden="true">📚</div>
+          <h2>Brak kart w dzisiejszej sesji</h2>
+          <p class="muted-text">Odśwież lekcję z Google Drive albo załaduj Tryb Demo, aby od razu poćwiczyć DSD B2.</p>
+          <div class="stack-actions">
+            <button type="button" id="btn-empty-sync" class="btn btn-primary btn-lg">Przejdź do Sync &amp; Ustawień</button>
+            <button type="button" id="btn-empty-demo" class="btn btn-secondary btn-lg">Załaduj Tryb Demo (DSD B2)</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============================================================
+           TAB 2: QUIZ (KONTEKST)
+           ============================================================ -->
+      <section id="view-quiz" class="tab-view" aria-label="Quiz kontekstowy">
+        <header class="session-header">
+          <div class="header-top-row">
+            <div class="header-title-wrap">
+              <span class="badge badge-primary">Quiz kontekstowy</span>
+              <h2 class="lesson-title">Uzupełnij zdanie jednym kliknięciem</h2>
+            </div>
+            <span id="quiz-score-pill" class="score-pill">0 / 0</span>
+          </div>
+          <div class="progress-row">
+            <div class="progress-track" aria-hidden="true">
+              <div id="quiz-progress-fill" class="progress-fill" style="width: 0%"></div>
+            </div>
+            <span id="quiz-progress-text" class="progress-text">0 / 0</span>
+          </div>
+        </header>
+
+        <div id="quiz-stage" class="quiz-stage">
+          <div class="card-surface quiz-question-card">
+            <div id="quiz-card-pills" class="pill-group"></div>
+            <p id="quiz-sentence" class="quiz-sentence"></p>
+            <p id="quiz-hint-pl" class="quiz-hint-pl is-hidden"></p>
+          </div>
+
+          <div id="quiz-options" class="quiz-options" role="group" aria-label="Opcje odpowiedzi"></div>
+
+          <div id="quiz-feedback" class="quiz-feedback is-hidden">
+            <div class="feedback-top">
+              <span id="quiz-feedback-badge" class="feedback-status"></span>
+              <button type="button" id="btn-quiz-tts" class="btn-tts btn-tts-sm" aria-label="Odsłuchaj pełne zdanie po niemiecku">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                  <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+                </svg>
+                <span>Odsłuchaj</span>
+              </button>
+            </div>
+            <p id="quiz-full-de" class="example-de"></p>
+            <p id="quiz-full-pl" class="example-pl"></p>
+            <button type="button" id="btn-quiz-next" class="btn btn-primary btn-lg btn-full">Dalej</button>
+          </div>
+        </div>
+
+        <div id="quiz-complete" class="empty-state is-hidden">
+          <div class="empty-icon success-icon" aria-hidden="true">★</div>
+          <h2>Quiz zakończony!</h2>
+          <p id="quiz-complete-summary" class="muted-text"></p>
+          <div class="stack-actions">
+            <button type="button" id="btn-quiz-to-recap" class="btn btn-primary btn-lg">Podsumowanie (5 min) &amp; Quizlet</button>
+            <button type="button" id="btn-quiz-restart" class="btn btn-secondary btn-lg">Zagraj ponownie</button>
+          </div>
+        </div>
+
+        <div id="quiz-empty" class="empty-state is-hidden">
+          <div class="empty-icon" aria-hidden="true">🧩</div>
+          <h2>Brak pytań quizowych</h2>
+          <p class="muted-text">Bieżąca sesja nie zawiera jeszcze kart z pytaniami kontekstowymi.</p>
+        </div>
+      </section>
+
+      <!-- ============================================================
+           TAB 3: PODSUMOWANIE (5 MIN) & QUIZLET
+           ============================================================ -->
+      <section id="view-recap" class="tab-view" aria-label="Podsumowanie 5 minut i eksport do Quizleta">
+        <header class="section-header-simple">
+          <span class="badge badge-success">5-minutowe podsumowanie</span>
+          <h2 class="lesson-title">Postęp sesji &amp; Quizlet</h2>
+        </header>
+
+        <!-- KPI Stats Grid -->
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <span class="kpi-label">Fiszki (Umiem)</span>
+            <strong id="kpi-session-score" class="kpi-value">0%</strong>
+            <span id="kpi-session-detail" class="kpi-sub">0 z 0 ocenionych</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">Seria dni</span>
+            <strong id="kpi-streak" class="kpi-value">0 dni</strong>
+            <span id="kpi-mastered" class="kpi-sub">Opanowane: 0 / 0</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">Wynik Quizu</span>
+            <strong id="kpi-quiz-score" class="kpi-value">—</strong>
+            <span id="kpi-quiz-detail" class="kpi-sub">Jeszcze nie rozpoczęto</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">Trudne słówka</span>
+            <strong id="kpi-tricky-count" class="kpi-value text-warning">0</strong>
+            <span class="kpi-sub">Do szybkiej powtórki</span>
+          </div>
+        </div>
+
+        <!-- Tricky Words Section -->
+        <section class="card-surface panel-block">
+          <div class="panel-head">
+            <div>
+              <h3>Trudne słówka z tej sesji</h3>
+              <p class="muted-text-sm">Zaznaczone jako „Powtórz” lub pomylone w Quizie.</p>
+            </div>
+          </div>
+
+          <button type="button" id="btn-tricky-drill" class="btn btn-warning btn-lg btn-full is-hidden">
+            Szybka powtórka trudnych (0)
+          </button>
+
+          <div id="tricky-list" class="tricky-list"></div>
+          <p id="tricky-empty-msg" class="success-note is-hidden">
+            Zero trudnych słówek w tej sesji! Świetna robota.
+          </p>
+        </section>
+
+        <!-- Quizlet Export Section -->
+        <section class="card-surface panel-block">
+          <div class="panel-head">
+            <div>
+              <h3>Eksport do Quizleta (TSV)</h3>
+              <p class="muted-text-sm">Format <code>Term[TAB]Definition</code> — zdeduplikowany, z liczbą mnogą i formami czasowników.</p>
+            </div>
+            <span id="quizlet-count-badge" class="badge badge-primary">0 kart</span>
+          </div>
+
+          <div class="quizlet-actions">
+            <button type="button" id="btn-copy-quizlet" class="btn btn-primary btn-lg btn-full">
+              Kopiuj do Quizleta
+            </button>
+            <button type="button" id="btn-toggle-tsv-preview" class="btn btn-ghost btn-full">
+              Pokaż / ukryj podgląd TSV
+            </button>
+          </div>
+
+          <p id="quizlet-status" class="status-line is-hidden" aria-live="polite"></p>
+
+          <div id="quizlet-fallback-wrap" class="tsv-wrap is-hidden">
+            <label for="quizlet-tsv-textarea" class="input-label">Gotowy TSV do wklejenia w Quizlet → Importuj (Tab / Nowa linia):</label>
+            <textarea id="quizlet-tsv-textarea" class="tsv-textarea" rows="7" readonly></textarea>
+          </div>
+        </section>
+      </section>
+
+      <!-- ============================================================
+           TAB 4: SYNC & USTAWIENIA
+           ============================================================ -->
+      <section id="view-settings" class="tab-view" aria-label="Synchronizacja i ustawienia">
+        <header class="section-header-simple">
+          <span class="badge badge-primary">Konfiguracja</span>
+          <h2 class="lesson-title">Sync &amp; Ustawienia</h2>
+        </header>
+
+        <!-- Google Apps Script Connection -->
+        <section class="card-surface panel-block">
+          <h3>Połączenie z Google Apps Script</h3>
+          <p class="muted-text-sm">Wklej adres Web App URL swojego wdrożenia Apps Script i tajny PIN.</p>
+
+          <div class="form-field">
+            <label for="input-api-url" class="input-label">Apps Script Web App URL</label>
+            <input type="url" id="input-api-url" class="text-input" placeholder="https://script.google.com/macros/s/.../exec" autocomplete="off" spellcheck="false">
+          </div>
+
+          <div class="form-field">
+            <label for="input-api-pin" class="input-label">SECRET_PIN</label>
+            <div class="input-with-btn">
+              <input type="password" id="input-api-pin" class="text-input" placeholder="Wpisz tajny PIN" autocomplete="off">
+              <button type="button" id="btn-toggle-pin" class="btn btn-ghost btn-sm" aria-label="Pokaż lub ukryj PIN">Pokaż</button>
+            </div>
+          </div>
+
+          <div class="btn-row">
+            <button type="button" id="btn-save-settings" class="btn btn-primary">Zapisz</button>
+            <button type="button" id="btn-test-connection" class="btn btn-secondary">Testuj połączenie</button>
+          </div>
+
+          <div id="health-status" class="status-box is-hidden" aria-live="polite"></div>
+        </section>
+
+        <!-- Manual Lesson Sync -->
+        <section class="card-surface panel-block">
+          <h3>Synchronizacja lekcji</h3>
+          <p id="sync-meta-info" class="muted-text-sm">Ostatnia synchronizacja: brak danych</p>
+
+          <div class="stack-actions">
+            <button type="button" id="btn-trigger-sync" class="btn btn-primary btn-lg btn-full">
+              Odśwież lekcję teraz
+            </button>
+            <button type="button" id="btn-fetch-session" class="btn btn-secondary btn-full">
+              Pobierz bieżącą sesję (bez skanowania Drive)
+            </button>
+            <button type="button" id="btn-flush-queue" class="btn btn-ghost btn-full is-hidden">
+              Wyślij zapisane odpowiedzi offline (0)
+            </button>
+          </div>
+
+          <div id="sync-status" class="status-box is-hidden" aria-live="polite"></div>
+        </section>
+
+        <!-- Emergency Notebook Photo Upload -->
+        <section class="card-surface panel-block">
+          <h3>Awaryjne zdjęcie zeszytu</h3>
+          <p class="muted-text-sm">Zrób zdjęcie notatek z lekcji. Aplikacja automatycznie zmniejszy obraz (maks. 1600 px, JPEG), wyśle do folderu <strong>Zeszyt</strong> i od razu wygeneruje fiszki.</p>
+
+          <label for="input-notebook-photo" class="photo-upload-btn">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path>
+              <circle cx="12" cy="13" r="4"></circle>
+            </svg>
+            <span>Zrób zdjęcie zeszytu / wybierz plik</span>
+          </label>
+          <input type="file" id="input-notebook-photo" accept="image/*" capture="environment" class="sr-only">
+
+          <div id="photo-preview-wrap" class="photo-preview-wrap is-hidden">
+            <img id="photo-preview-img" class="photo-preview-img" alt="Podgląd zdjęcia zeszytu">
+            <div class="photo-preview-meta">
+              <span id="photo-meta-text" class="muted-text-sm"></span>
+            </div>
+          </div>
+
+          <div id="photo-status" class="status-box is-hidden" aria-live="polite"></div>
+        </section>
+
+        <!-- Appearance & Demo Mode -->
+        <section class="card-surface panel-block">
+          <h3>Wygląd i Tryb Demo</h3>
+
+          <div class="setting-row">
+            <div>
+              <strong>Motyw aplikacji</strong>
+              <p class="muted-text-sm" id="theme-mode-desc">Tryb ciemny (domyślny, dopasowany do Hevy)</p>
+            </div>
+            <button type="button" id="btn-theme-toggle" class="btn btn-secondary btn-sm">
+              Przełącz na jasny
+            </button>
+          </div>
+
+          <hr class="divider">
+
+          <div class="stack-actions">
+            <button type="button" id="btn-load-demo" class="btn btn-secondary btn-full">
+              Załaduj Tryb Demo (DSD B2 — 14 kart)
+            </button>
+          </div>
+        </section>
+      </section>
+    </main>
+
+    <!-- Fixed Mobile Bottom Tab Bar -->
+    <nav class="bottom-nav" aria-label="Główna nawigacja">
+      <button type="button" class="nav-item is-active" data-tab="flashcards" aria-current="page">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="3" y="5" width="18" height="14" rx="2"></rect>
+          <line x1="7" y1="10" x2="17" y2="10"></line>
+          <line x1="7" y1="14" x2="13" y2="14"></line>
+        </svg>
+        <span>Fiszki</span>
+      </button>
+
+      <button type="button" class="nav-item" data-tab="quiz">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="10"></circle>
+          <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path>
+          <line x1="12" y1="17" x2="12.01" y2="17"></line>
+        </svg>
+        <span>Quiz</span>
+      </button>
+
+      <button type="button" class="nav-item" data-tab="recap">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M18 20V10"></path>
+          <path d="M12 20V4"></path>
+          <path d="M6 20v-6"></path>
+        </svg>
+        <span>Podsum.</span>
+      </button>
+
+      <button type="button" class="nav-item" data-tab="settings">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="3"></circle>
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+        </svg>
+        <span>Sync</span>
+      </button>
+    </nav>
+  </div>
+
+  <script src="./app.js" defer></script>
+</body>
+</html>

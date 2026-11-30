@@ -1,0 +1,2045 @@
+/**
+ * Niemiecki DSD B2 x Trening PWA — Google Apps Script Backend
+ *
+ * Bound to a Google Spreadsheet. Scans Google Drive folders:
+ *   Niemiecki DSD/
+ *     ├── Notability/  (PDF notes)
+ *     └── Zeszyt/      (photos JPG/PNG/HEIC/WEBP or PDF)
+ *
+ * Extracts DSD B2 vocabulary & grammar flashcards via Gemini API, stores
+ * deduplicated items with Leitner/SM-2 Spaced Repetition in Google Sheets,
+ * runs an automatic Europe/Warsaw daily schedule, and exposes a CORS-safe
+ * Web App JSON API for the GitHub Pages PWA.
+ */
+
+/* ============================================================================
+ * CONSTANTS & CONFIGURATION
+ * ========================================================================== */
+
+const APP_VERSION = '1.0.0';
+const TIMEZONE = 'Europe/Warsaw';
+const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
+
+const DAILY_TARGET_CARDS = 20;
+const NEW_CARD_RATIO = 0.7;
+const MAX_INLINE_BYTES = 15 * 1024 * 1024; // 15 MB raw -> ~20 MB base64 (safe for GAS + Gemini inlineData)
+const MAX_LOG_ROWS = 500;
+
+const ROOT_FOLDER_NAME = 'Niemiecki DSD';
+const NOTABILITY_FOLDER_NAME = 'Notability';
+const ZESZYT_FOLDER_NAME = 'Zeszyt';
+
+const SHEETS = {
+  VOCABULARY: 'Vocabulary',
+  DAILY_SESSION: 'DailySession',
+  PROCESSED_FILES: 'ProcessedFiles',
+  CONFIG: 'Config',
+  LOGS: 'Logs'
+};
+
+const PROPS = {
+  SECRET_PIN: 'SECRET_PIN',
+  GEMINI_API_KEY: 'GEMINI_API_KEY',
+  GEMINI_MODEL: 'GEMINI_MODEL',
+  ROOT_FOLDER_ID: 'ROOT_FOLDER_ID',
+  NOTABILITY_FOLDER_ID: 'NOTABILITY_FOLDER_ID',
+  ZESZYT_FOLDER_ID: 'ZESZYT_FOLDER_ID',
+  LAST_AUTO_SYNC_DATE: 'LAST_AUTO_SYNC_DATE',
+  LAST_SYNC_AT: 'LAST_SYNC_AT'
+};
+
+// Leitner/SM-2 hybrid intervals in days for boxes 1..5
+const LEITNER_INTERVALS = {
+  1: 1,
+  2: 3,
+  3: 7,
+  4: 14,
+  5: 30
+};
+
+// Exact Europe/Warsaw auto-sync schedule by JS UTC day-of-week (0=Sun..6=Sat)
+const SCHEDULE_MINUTES = {
+  1: 13 * 60 + 35, // Monday    13:35
+  2: 15 * 60 + 40, // Tuesday   15:40
+  3: 15 * 60 + 40, // Wednesday 15:40
+  4: 16 * 60 + 30, // Thursday  16:30
+  5: 15 * 60 + 40, // Friday    15:40
+  6: 9 * 60 + 0,   // Saturday  09:00
+  0: 9 * 60 + 0    // Sunday    09:00
+};
+
+const SUPPORTED_MIME_TYPES = {
+  'application/pdf': true,
+  'image/jpeg': true,
+  'image/jpg': true,
+  'image/png': true,
+  'image/webp': true,
+  'image/heic': true,
+  'image/heif': true
+};
+
+const SHEET_HEADERS = {
+  Vocabulary: [
+    'id',
+    'normalizedTerm',
+    'term',
+    'article',
+    'plural',
+    'partOfSpeech',
+    'verbForms',
+    'translationPl',
+    'exampleDe',
+    'examplePl',
+    'cardType',
+    'grammarNote',
+    'quizSentence',
+    'quizAnswer',
+    'quizDistractorsJson',
+    'sourceLesson',
+    'box',
+    'lapses',
+    'nextReviewDate',
+    'createdAt',
+    'updatedAt'
+  ],
+  DailySession: [
+    'sessionDate',
+    'mode',
+    'lessonTitle',
+    'generatedAt',
+    'cardId',
+    'isNew',
+    'orderIndex'
+  ],
+  ProcessedFiles: [
+    'fileId',
+    'fileName',
+    'folder',
+    'mimeType',
+    'lastUpdatedMs',
+    'processedAt',
+    'lessonTitle',
+    'cardsExtracted',
+    'status',
+    'notes'
+  ],
+  Config: [
+    'key',
+    'value',
+    'updatedAt',
+    'description'
+  ],
+  Logs: [
+    'timestamp',
+    'level',
+    'action',
+    'message',
+    'details'
+  ]
+};
+
+/* ============================================================================
+ * GOOGLE SHEETS CUSTOM MENU & SETUP
+ * ========================================================================== */
+
+/**
+ * Adds custom menu when the bound Google Sheet is opened.
+ */
+function onOpen() {
+  try {
+    SpreadsheetApp.getUi()
+      .createMenu('🇩🇪 Niemiecki DSD')
+      .addItem('Uruchom konfigurację początkową', 'menuSetupProject')
+      .addItem('Zsynchronizuj teraz', 'menuSyncNow')
+      .addItem('Zainstaluj harmonogram (pon-nd)', 'menuInstallSchedule')
+      .addSeparator()
+      .addItem('Sprawdź status', 'menuCheckStatus')
+      .addToUi();
+  } catch (err) {
+    Logger.log('onOpen skipped (no UI context): ' + err.message);
+  }
+}
+
+function menuSetupProject() {
+  const result = setupProject();
+  const msg = [
+    'Konfiguracja zakończona pomyślnie!',
+    '',
+    '• Folder główny Drive: ' + result.rootFolderUrl,
+    '• Folder Notability: ' + result.notabilityFolderUrl,
+    '• Folder Zeszyt: ' + result.zeszytFolderUrl,
+    '• Twój SECRET_PIN: ' + result.secretPin,
+    '• Klucz GEMINI_API_KEY: ' + (result.hasGeminiKey ? 'USTAWIONY' : 'BRAK — dodaj w Ustawienia projektu → Właściwości skryptu (Script Properties)'),
+    '',
+    'Kolejne kroki:',
+    '1. Ustaw GEMINI_API_KEY w Script Properties (jeśli brak).',
+    '2. Uruchom „Zainstaluj harmonogram (pon-nd)”.',
+    '3. Wdróż jako Aplikacja internetowa (Web App): Wykonywanie jako Ja, Dostęp: Każdy.'
+  ].join('\n');
+  showUiAlert('Konfiguracja początkowa', msg);
+}
+
+function menuSyncNow() {
+  try {
+    const res = syncDailyLesson(false);
+    const s = res.session;
+    const msg = [
+      'Synchronizacja zakończona!',
+      '',
+      '• Data sesji: ' + s.date,
+      '• Tryb: ' + s.mode,
+      '• Temat: ' + (s.lessonTitle || 'Powtórka'),
+      '• Nowe fiszki: ' + s.newCount,
+      '• Powtórki: ' + s.reviewCount,
+      '• Łącznie w bazie: ' + res.stats.totalVocab
+    ].join('\n');
+    showUiAlert('Synchronizacja', msg);
+  } catch (err) {
+    showUiAlert('Błąd synchronizacji', err.message);
+  }
+}
+
+function menuInstallSchedule() {
+  const info = installScheduleTrigger();
+  const msg = [
+    'Harmonogram został zainstalowany!',
+    '',
+    '• Trigger: checkScheduleAndSync (co 5 minut)',
+    '• Strefa czasowa: ' + TIMEZONE,
+    '• Godziny automatycznej synchronizacji:',
+    '  - Poniedziałek: 13:35',
+    '  - Wtorek, Środa, Piątek: 15:40',
+    '  - Czwartek: 16:30',
+    '  - Sobota, Niedziela: 09:00',
+    '',
+    'Aktywne triggery: ' + info.triggerCount
+  ].join('\n');
+  showUiAlert('Harmonogram (pon-nd)', msg);
+}
+
+function menuCheckStatus() {
+  const props = PropertiesService.getScriptProperties();
+  const hasKey = Boolean((props.getProperty(PROPS.GEMINI_API_KEY) || '').trim());
+  const pin = props.getProperty(PROPS.SECRET_PIN) || '(brak)';
+  const model = props.getProperty(PROPS.GEMINI_MODEL) || DEFAULT_GEMINI_MODEL;
+  const lastAuto = props.getProperty(PROPS.LAST_AUTO_SYNC_DATE) || '(jeszcze nie uruchomiono)';
+  const stats = getStats();
+  const triggers = ScriptApp.getProjectTriggers().filter(function (t) {
+    return t.getHandlerFunction() === 'checkScheduleAndSync';
+  });
+
+  const msg = [
+    'Status systemu Niemiecki DSD B2 (v' + APP_VERSION + ')',
+    '',
+    '• GEMINI_API_KEY: ' + (hasKey ? 'OK' : 'BRAK'),
+    '• Model Gemini: ' + model,
+    '• SECRET_PIN: ' + pin,
+    '• Foldery Drive gotowe: ' + (areFoldersReady() ? 'TAK' : 'NIE'),
+    '• Harmonogram aktywny: ' + (triggers.length > 0 ? 'TAK (' + triggers.length + ')' : 'NIE'),
+    '• Ostatni auto-sync (data): ' + lastAuto,
+    '• Ostatni sync (czas): ' + (stats.lastSyncAt || '(brak)'),
+    '• Fiszki w bazie: ' + stats.totalVocab + ' (opanowane: ' + stats.masteredCount + ')',
+    '• Seria dni (streak): ' + stats.streakDays
+  ].join('\n');
+  showUiAlert('Status systemu', msg);
+}
+
+/**
+ * Initializes all Sheets tabs with formatted headers, creates/finds Drive folders,
+ * generates SECRET_PIN if missing, and logs setup instructions.
+ */
+function setupProject() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) {
+    throw new Error('Ten skrypt musi być powiązany z arkuszem Google Sheets.');
+  }
+
+  // Ensure all required sheets exist with styled headers
+  ensureSheetWithHeaders(ss, SHEETS.VOCABULARY, SHEET_HEADERS.Vocabulary, '#1e3a8a');
+  ensureSheetWithHeaders(ss, SHEETS.DAILY_SESSION, SHEET_HEADERS.DailySession, '#0f766e');
+  ensureSheetWithHeaders(ss, SHEETS.PROCESSED_FILES, SHEET_HEADERS.ProcessedFiles, '#475569');
+  ensureSheetWithHeaders(ss, SHEETS.CONFIG, SHEET_HEADERS.Config, '#7c3aed');
+  ensureSheetWithHeaders(ss, SHEETS.LOGS, SHEET_HEADERS.Logs, '#334155');
+
+  // Ensure Drive folder structure: Niemiecki DSD -> Notability, Zeszyt
+  const folders = ensureDriveFolders();
+
+  // Ensure SECRET_PIN exists
+  const props = PropertiesService.getScriptProperties();
+  let secretPin = (props.getProperty(PROPS.SECRET_PIN) || '').trim();
+  if (!secretPin) {
+    secretPin = generateSecretPin();
+    props.setProperty(PROPS.SECRET_PIN, secretPin);
+  }
+  if (!props.getProperty(PROPS.GEMINI_MODEL)) {
+    props.setProperty(PROPS.GEMINI_MODEL, DEFAULT_GEMINI_MODEL);
+  }
+
+  // Populate initial Config rows
+  setConfigValue('rootFolderUrl', folders.root.getUrl(), 'Link do folderu głównego Niemiecki DSD');
+  setConfigValue('notabilityFolderUrl', folders.notability.getUrl(), 'Folder na PDF-y z Notability');
+  setConfigValue('zeszytFolderUrl', folders.zeszyt.getUrl(), 'Folder na zdjęcia z zeszytu');
+  setConfigValue('scheduleSummary', 'Pon 13:35 | Wt/Śr/Pt 15:40 | Czw 16:30 | Sob/Nd 09:00', 'Harmonogram Europe/Warsaw');
+  if (!getConfigValue('streakDays')) {
+    setConfigValue('streakDays', '0', 'Aktualna seria dni z powtórką');
+  }
+  if (!getConfigValue('lastReviewDate')) {
+    setConfigValue('lastReviewDate', '', 'Data ostatniej ukończonej powtórki (YYYY-MM-DD)');
+  }
+
+  const hasGeminiKey = Boolean((props.getProperty(PROPS.GEMINI_API_KEY) || '').trim());
+
+  logEvent('INFO', 'setupProject', 'Konfiguracja początkowa zakończona', {
+    rootFolderId: folders.root.getId(),
+    notabilityFolderId: folders.notability.getId(),
+    zeszytFolderId: folders.zeszyt.getId(),
+    hasGeminiKey: hasGeminiKey
+  });
+
+  if (!hasGeminiKey) {
+    Logger.log('WAŻNE: Ustaw właściwość skryptu GEMINI_API_KEY (Ustawienia projektu -> Właściwości skryptu).');
+  }
+  Logger.log('Twój SECRET_PIN dla aplikacji PWA: ' + secretPin);
+
+  return {
+    ok: true,
+    secretPin: secretPin,
+    hasGeminiKey: hasGeminiKey,
+    rootFolderUrl: folders.root.getUrl(),
+    notabilityFolderUrl: folders.notability.getUrl(),
+    zeszytFolderUrl: folders.zeszyt.getUrl()
+  };
+}
+
+/* ============================================================================
+ * SCHEDULE TRIGGER (EUROPE/WARSAW)
+ * ========================================================================== */
+
+/**
+ * Installs a single every-5-minutes time-based trigger for checkScheduleAndSync().
+ */
+function installScheduleTrigger() {
+  const existing = ScriptApp.getProjectTriggers();
+  for (let i = 0; i < existing.length; i++) {
+    if (existing[i].getHandlerFunction() === 'checkScheduleAndSync') {
+      ScriptApp.deleteTrigger(existing[i]);
+    }
+  }
+
+  ScriptApp.newTrigger('checkScheduleAndSync')
+    .timeBased()
+    .everyMinutes(5)
+    .create();
+
+  setConfigValue('scheduleInstalledAt', getNowIsoWarsaw(), 'Czas instalacji harmonogramu');
+  logEvent('INFO', 'installScheduleTrigger', 'Zainstalowano trigger co 5 minut dla checkScheduleAndSync');
+
+  const activeCount = ScriptApp.getProjectTriggers().filter(function (t) {
+    return t.getHandlerFunction() === 'checkScheduleAndSync';
+  }).length;
+
+  return { ok: true, triggerCount: activeCount };
+}
+
+/**
+ * Trigger handler running every 5 minutes.
+ * Checks Europe/Warsaw weekday & HH:mm against SCHEDULE_MINUTES.
+ * Executes syncDailyLesson(false) once per day once current time >= target time.
+ */
+function checkScheduleAndSync() {
+  const now = new Date();
+  const todayStr = formatDateWarsaw(now);
+  const props = PropertiesService.getScriptProperties();
+
+  // Never double-run on the same calendar day
+  if (props.getProperty(PROPS.LAST_AUTO_SYNC_DATE) === todayStr) {
+    return;
+  }
+
+  const dow = getDayOfWeekFromDateStr(todayStr); // 0=Sun..6=Sat
+  const targetMinutes = SCHEDULE_MINUTES[dow];
+  if (typeof targetMinutes !== 'number') {
+    return;
+  }
+
+  const currentMinutes = getMinutesWarsaw(now);
+  if (currentMinutes < targetMinutes) {
+    return;
+  }
+
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(30000)) {
+    logEvent('WARN', 'checkScheduleAndSync', 'Nie udało się uzyskać blokady — inna synchronizacja w toku');
+    return;
+  }
+
+  try {
+    // Re-check inside lock to avoid race condition
+    if (props.getProperty(PROPS.LAST_AUTO_SYNC_DATE) === todayStr) {
+      return;
+    }
+
+    logEvent('INFO', 'checkScheduleAndSync', 'Uruchamianie zaplanowanej synchronizacji dziennej', {
+      date: todayStr,
+      dow: dow,
+      currentMinutes: currentMinutes,
+      targetMinutes: targetMinutes
+    });
+
+    syncDailyLesson(false);
+    props.setProperty(PROPS.LAST_AUTO_SYNC_DATE, todayStr);
+  } catch (err) {
+    logEvent('ERROR', 'checkScheduleAndSync', 'Błąd zaplanowanej synchronizacji: ' + err.message, {
+      stack: err.stack || ''
+    });
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/* ============================================================================
+ * WEB APP API (doGet / doPost)
+ * ========================================================================== */
+
+/**
+ * Handles GET requests:
+ *   ?action=getSession&pin=...
+ *   ?action=health&pin=...
+ */
+function doGet(e) {
+  try {
+    const params = (e && e.parameter) ? e.parameter : {};
+    const action = String(params.action || '').trim();
+    const pin = String(params.pin || '').trim();
+
+    const authError = checkPinOrError(pin);
+    if (authError) {
+      return jsonResponse(authError);
+    }
+
+    if (action === 'health') {
+      const props = PropertiesService.getScriptProperties();
+      return jsonResponse({
+        ok: true,
+        version: APP_VERSION,
+        timezone: TIMEZONE,
+        hasGeminiKey: Boolean((props.getProperty(PROPS.GEMINI_API_KEY) || '').trim()),
+        foldersReady: areFoldersReady()
+      });
+    }
+
+    if (action === 'getSession') {
+      return jsonResponse({
+        ok: true,
+        session: getOrBuildTodaySession(),
+        stats: getStats()
+      });
+    }
+
+    return jsonResponse({
+      ok: false,
+      error: 'Nieznana akcja GET: ' + (action || '(brak)'),
+      code: 'ERROR'
+    });
+  } catch (err) {
+    logEvent('ERROR', 'doGet', err.message, { stack: err.stack || '' });
+    return jsonResponse({
+      ok: false,
+      error: 'Błąd serwera: ' + err.message,
+      code: 'ERROR'
+    });
+  }
+}
+
+/**
+ * Handles CORS-safe POST requests (Content-Type: text/plain;charset=utf-8):
+ *   Body JSON: { "action": "...", "pin": "...", "payload": { ... } }
+ *   Actions: submitReview, triggerSync, uploadPhoto
+ */
+function doPost(e) {
+  try {
+    const rawBody = (e && e.postData && e.postData.contents) ? e.postData.contents : '';
+    if (!rawBody) {
+      return jsonResponse({
+        ok: false,
+        error: 'Puste ciało żądania POST.',
+        code: 'ERROR'
+      });
+    }
+
+    let body;
+    try {
+      body = JSON.parse(rawBody);
+    } catch (parseErr) {
+      return jsonResponse({
+        ok: false,
+        error: 'Nieprawidłowy format JSON w żądaniu POST.',
+        code: 'ERROR'
+      });
+    }
+
+    const action = String(body.action || '').trim();
+    const pin = String(body.pin || '').trim();
+    const payload = body.payload || {};
+
+    const authError = checkPinOrError(pin);
+    if (authError) {
+      return jsonResponse(authError);
+    }
+
+    if (action === 'submitReview') {
+      return handleSubmitReview(payload);
+    }
+
+    if (action === 'triggerSync') {
+      return handleTriggerSync(payload);
+    }
+
+    if (action === 'uploadPhoto') {
+      return handleUploadPhoto(payload);
+    }
+
+    return jsonResponse({
+      ok: false,
+      error: 'Nieznana akcja POST: ' + (action || '(brak)'),
+      code: 'ERROR'
+    });
+  } catch (err) {
+    logEvent('ERROR', 'doPost', err.message, { stack: err.stack || '' });
+    return jsonResponse({
+      ok: false,
+      error: 'Błąd serwera: ' + err.message,
+      code: 'ERROR'
+    });
+  }
+}
+
+function handleSubmitReview(payload) {
+  const results = payload && Array.isArray(payload.results) ? payload.results : null;
+  if (!results) {
+    return jsonResponse({
+      ok: false,
+      error: 'Brak tablicy wyników (payload.results).',
+      code: 'ERROR'
+    });
+  }
+
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    const updated = applyReviewResults(results);
+    return jsonResponse({
+      ok: true,
+      updated: updated,
+      stats: getStats()
+    });
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function handleTriggerSync(payload) {
+  const props = PropertiesService.getScriptProperties();
+  if (!(props.getProperty(PROPS.GEMINI_API_KEY) || '').trim()) {
+    return jsonResponse({
+      ok: false,
+      error: 'Brak klucza GEMINI_API_KEY w Script Properties. Dodaj go w edytorze Apps Script.',
+      code: 'NO_KEY'
+    });
+  }
+
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(30000)) {
+    return jsonResponse({
+      ok: false,
+      error: 'Synchronizacja jest już w toku. Spróbuj ponownie za chwilę.',
+      code: 'ERROR'
+    });
+  }
+
+  try {
+    const force = Boolean(payload && payload.force);
+    const result = syncDailyLesson(force);
+    return jsonResponse({
+      ok: true,
+      session: result.session,
+      stats: result.stats
+    });
+  } catch (err) {
+    const isNoKey = err.message && err.message.indexOf('GEMINI_API_KEY') !== -1;
+    return jsonResponse({
+      ok: false,
+      error: err.message,
+      code: isNoKey ? 'NO_KEY' : 'ERROR'
+    });
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function handleUploadPhoto(payload) {
+  const fileName = sanitizeFileName(String((payload && payload.fileName) || ('zeszyt_' + formatDateWarsaw(new Date()) + '.jpg')));
+  const mimeType = String((payload && payload.mimeType) || 'image/jpeg').toLowerCase().trim();
+  let base64Data = String((payload && payload.base64Data) || '').trim();
+  const syncAfter = Boolean(payload && payload.syncAfter);
+
+  if (!base64Data) {
+    return jsonResponse({
+      ok: false,
+      error: 'Brak danych obrazu (base64Data).',
+      code: 'ERROR'
+    });
+  }
+
+  // Strip optional data URI prefix if caller accidentally included it
+  const commaIdx = base64Data.indexOf(',');
+  if (base64Data.indexOf('data:') === 0 && commaIdx !== -1) {
+    base64Data = base64Data.substring(commaIdx + 1);
+  }
+
+  if (!SUPPORTED_MIME_TYPES[mimeType]) {
+    return jsonResponse({
+      ok: false,
+      error: 'Nieobsługiwany typ pliku: ' + mimeType,
+      code: 'ERROR'
+    });
+  }
+
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(30000)) {
+    return jsonResponse({
+      ok: false,
+      error: 'Trwa inna operacja na dysku. Spróbuj za chwilę.',
+      code: 'ERROR'
+    });
+  }
+
+  try {
+    const folders = ensureDriveFolders();
+    const bytes = Utilities.base64Decode(base64Data);
+    if (bytes.length > MAX_INLINE_BYTES) {
+      return jsonResponse({
+        ok: false,
+        error: 'Plik jest zbyt duży (maksymalnie 15 MB).',
+        code: 'ERROR'
+      });
+    }
+
+    const blob = Utilities.newBlob(bytes, mimeType, fileName);
+    const savedFile = folders.zeszyt.createFile(blob);
+    const fileId = savedFile.getId();
+
+    logEvent('INFO', 'uploadPhoto', 'Zapisano zdjęcie w folderze Zeszyt', {
+      fileId: fileId,
+      fileName: fileName,
+      bytes: bytes.length,
+      syncAfter: syncAfter
+    });
+
+    if (syncAfter) {
+      const props = PropertiesService.getScriptProperties();
+      if (!(props.getProperty(PROPS.GEMINI_API_KEY) || '').trim()) {
+        return jsonResponse({
+          ok: false,
+          error: 'Zdjęcie zapisano w Drive, ale brak klucza GEMINI_API_KEY do analizy.',
+          code: 'NO_KEY'
+        });
+      }
+      const syncResult = syncDailyLesson(false);
+      return jsonResponse({
+        ok: true,
+        fileId: fileId,
+        session: syncResult.session,
+        stats: syncResult.stats
+      });
+    }
+
+    return jsonResponse({
+      ok: true,
+      fileId: fileId,
+      session: getOrBuildTodaySession(),
+      stats: getStats()
+    });
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/* ============================================================================
+ * CORE SYNC PIPELINE (DRIVE -> GEMINI -> VOCABULARY -> DAILY SESSION)
+ * ========================================================================== */
+
+/**
+ * Scans Notability & Zeszyt folders for new or modified files, extracts DSD B2
+ * flashcards using Gemini, deduplicates into Vocabulary, and builds DailySession.
+ *
+ * @param {boolean} force - If true, re-processes recent files from today or forces rebuild.
+ * @returns {{ session: Object, stats: Object }}
+ */
+function syncDailyLesson(force) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  ensureAllSheetsExist(ss);
+
+  const folders = ensureDriveFolders();
+  const props = PropertiesService.getScriptProperties();
+  const apiKey = (props.getProperty(PROPS.GEMINI_API_KEY) || '').trim();
+  const todayStr = formatDateWarsaw(new Date());
+
+  const processedMap = loadProcessedFilesMap(ss);
+  const candidates = collectFilesToProcess(folders, processedMap, Boolean(force));
+
+  const newLessonCardIds = [];
+  const lessonTitles = [];
+  const sourceFoldersUsed = {};
+
+  if (candidates.length > 0) {
+    if (!apiKey) {
+      throw new Error('Brak klucza GEMINI_API_KEY w Script Properties.');
+    }
+
+    const vocabStore = loadVocabularyStore(ss);
+
+    for (let i = 0; i < candidates.length; i++) {
+      const item = candidates[i];
+      const file = item.file;
+      const fileId = file.getId();
+      const fileName = file.getName();
+      const mimeType = normalizeMimeType(file.getMimeType(), fileName);
+      const lastUpdatedMs = file.getLastUpdated().getTime();
+
+      try {
+        const blob = file.getBlob();
+        const bytes = blob.getBytes();
+
+        if (bytes.length === 0) {
+          recordProcessedFile(ss, processedMap, {
+            fileId: fileId,
+            fileName: fileName,
+            folder: item.folderName,
+            mimeType: mimeType,
+            lastUpdatedMs: lastUpdatedMs,
+            processedAt: getNowIsoWarsaw(),
+            lessonTitle: '',
+            cardsExtracted: 0,
+            status: 'SKIPPED_EMPTY',
+            notes: 'Plik jest pusty (0 bajtów).'
+          });
+          continue;
+        }
+
+        if (bytes.length > MAX_INLINE_BYTES) {
+          logEvent('WARN', 'syncDailyLesson', 'Pominięto zbyt duży plik: ' + fileName, {
+            bytes: bytes.length,
+            limit: MAX_INLINE_BYTES
+          });
+          recordProcessedFile(ss, processedMap, {
+            fileId: fileId,
+            fileName: fileName,
+            folder: item.folderName,
+            mimeType: mimeType,
+            lastUpdatedMs: lastUpdatedMs,
+            processedAt: getNowIsoWarsaw(),
+            lessonTitle: '',
+            cardsExtracted: 0,
+            status: 'SKIPPED_TOO_LARGE',
+            notes: 'Rozmiar ' + Math.round(bytes.length / 1024 / 1024) + ' MB przekracza limit 15 MB.'
+          });
+          continue;
+        }
+
+        const extraction = extractCardsWithGemini(bytes, mimeType, fileName, item.folderName, apiKey);
+        const extractedTitle = extraction.lessonTitle || stripExtension(fileName);
+        const sourceLesson = todayStr + ' ' + item.folderName + ': ' + extractedTitle;
+
+        if (extractedTitle && lessonTitles.indexOf(extractedTitle) === -1) {
+          lessonTitles.push(extractedTitle);
+        }
+        sourceFoldersUsed[item.folderName] = true;
+
+        const mergedIds = mergeExtractedCards(vocabStore, extraction.cards, sourceLesson, todayStr);
+        for (let j = 0; j < mergedIds.length; j++) {
+          if (newLessonCardIds.indexOf(mergedIds[j]) === -1) {
+            newLessonCardIds.push(mergedIds[j]);
+          }
+        }
+
+        recordProcessedFile(ss, processedMap, {
+          fileId: fileId,
+          fileName: fileName,
+          folder: item.folderName,
+          mimeType: mimeType,
+          lastUpdatedMs: lastUpdatedMs,
+          processedAt: getNowIsoWarsaw(),
+          lessonTitle: extractedTitle,
+          cardsExtracted: extraction.cards.length,
+          status: 'OK',
+          notes: 'Zapisano/zaktualizowano ' + mergedIds.length + ' fiszek.'
+        });
+      } catch (fileErr) {
+        logEvent('ERROR', 'syncDailyLesson', 'Błąd przetwarzania pliku ' + fileName + ': ' + fileErr.message, {
+          fileId: fileId,
+          folder: item.folderName
+        });
+        // Do NOT mark as OK so it can be retried on the next sync
+        recordProcessedFile(ss, processedMap, {
+          fileId: fileId,
+          fileName: fileName,
+          folder: item.folderName,
+          mimeType: mimeType,
+          lastUpdatedMs: 0, // 0 ensures retry on next run
+          processedAt: getNowIsoWarsaw(),
+          lessonTitle: '',
+          cardsExtracted: 0,
+          status: 'ERROR',
+          notes: String(fileErr.message || 'Nieznany błąd').substring(0, 300)
+        });
+      }
+    }
+
+    saveVocabularyStore(ss, vocabStore);
+  }
+
+  // Compose combined lesson title
+  let combinedTitle = '';
+  if (lessonTitles.length > 0) {
+    const folderTags = Object.keys(sourceFoldersUsed).join(' + ');
+    combinedTitle = lessonTitles.slice(0, 2).join(' & ') + (folderTags ? ' (' + folderTags + ')' : '');
+    setConfigValue('lastLessonTitle', combinedTitle, 'Ostatni przeanalizowany temat lekcji');
+  } else {
+    combinedTitle = getConfigValue('lastLessonTitle') || 'Powtórka DSD B2';
+  }
+
+  const session = buildAndSaveDailySession(ss, newLessonCardIds, combinedTitle, todayStr);
+
+  const syncTimestamp = getNowIsoWarsaw();
+  props.setProperty(PROPS.LAST_SYNC_AT, syncTimestamp);
+  setConfigValue('lastSyncAt', syncTimestamp, 'Czas ostatniej synchronizacji');
+
+  logEvent('INFO', 'syncDailyLesson', 'Zakończono synchronizację dzienną', {
+    filesProcessed: candidates.length,
+    newLessonCards: newLessonCardIds.length,
+    sessionMode: session.mode,
+    sessionTotal: session.cards.length
+  });
+
+  return {
+    session: session,
+    stats: getStats()
+  };
+}
+
+/**
+ * Collects new or modified files from Notability and Zeszyt Drive folders.
+ */
+function collectFilesToProcess(folders, processedMap, force) {
+  const result = [];
+  const targets = [
+    { folder: folders.notability, folderName: NOTABILITY_FOLDER_NAME },
+    { folder: folders.zeszyt, folderName: ZESZYT_FOLDER_NAME }
+  ];
+
+  for (let i = 0; i < targets.length; i++) {
+    const target = targets[i];
+    const files = target.folder.getFiles();
+    while (files.hasNext()) {
+      const file = files.next();
+      if (file.isTrashed()) {
+        continue;
+      }
+
+      const fileName = file.getName();
+      const mimeType = normalizeMimeType(file.getMimeType(), fileName);
+      if (!SUPPORTED_MIME_TYPES[mimeType]) {
+        continue;
+      }
+
+      const fileId = file.getId();
+      const lastUpdatedMs = file.getLastUpdated().getTime();
+      const prev = processedMap[fileId];
+
+      const isNewFile = !prev;
+      const isModified = prev && (lastUpdatedMs > Number(prev.lastUpdatedMs || 0));
+      const wasError = prev && prev.status === 'ERROR';
+
+      if (isNewFile || isModified || wasError || force) {
+        result.push({
+          file: file,
+          folderName: target.folderName,
+          lastUpdatedMs: lastUpdatedMs
+        });
+      }
+    }
+  }
+
+  // Process oldest-to-newest so the newest file's topic/cards take precedence
+  result.sort(function (a, b) {
+    return a.lastUpdatedMs - b.lastUpdatedMs;
+  });
+
+  return result;
+}
+
+/* ============================================================================
+ * GEMINI API EXTRACTION (DSD B2 GERMAN)
+ * ========================================================================== */
+
+/**
+ * Sends a PDF or image to Gemini API and returns structured DSD B2 cards.
+ */
+function extractCardsWithGemini(bytes, mimeType, fileName, folderName, apiKey) {
+  const props = PropertiesService.getScriptProperties();
+  const model = (props.getProperty(PROPS.GEMINI_MODEL) || DEFAULT_GEMINI_MODEL).trim();
+  const url = 'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent';
+
+  const prompt = [
+    'Jesteś ekspertem języka niemieckiego przygotowującym polskiego licealistę do egzaminu DSD II (poziom B2).',
+    'Przeanalizuj załączone notatki z lekcji (plik: "' + fileName + '", źródło: ' + folderName + ').',
+    'Mogą to być notatki z Notability (PDF) lub odręczne zdjęcia z zeszytu.',
+    '',
+    'Twoje zadanie: wyodrębnij najważniejsze słownictwo, zwroty, czasowniki z rekcją oraz kluczowe reguły gramatyczne na poziomie B2.',
+    '',
+    'ŚCISŁE ZASADY:',
+    '1. Rzeczowniki (partOfSpeech: "noun"): pole "term" MUSI ZAWSZE zawierać rodzajnik określony (np. "die Entwicklung", "der Einfluss", "das Vorurteil"). Wypełnij też "article" ("der"/"die"/"das"/"die (Pl.)") oraz "plural" (np. "die Entwicklungen").',
+    '2. Czasowniki (partOfSpeech: "verb"): jeśli czasownik ma rekcję lub jest zwrotny, uwzględnij to w "term" (np. "sich interessieren für (+ Akk.)"). W polu "verbForms" podaj 3 formy podstawowe i rekcję (np. "entscheiden, entschied, hat entschieden; sich entscheiden für (+ Akk.)").',
+    '3. Przymiotniki ("adj") i zwroty/kolokacje ("phrase"): podaj naturalne brzmienie B2.',
+    '4. Jeśli w notatkach są reguły gramatyczne (np. Konjunktiv II, Passiv, spójniki dwuczłonowe, rekcja, szyk zdania), utwórz z nich krótkie fiszki gramatyczne (cardType: "grammar", partOfSpeech: "grammar") z jasnym wyjaśnieniem po polsku w "grammarNote".',
+    '5. Każda fiszka MUSI mieć:',
+    '   - dokładne polskie tłumaczenie ("translationPl"),',
+    '   - naturalne niemieckie zdanie przykładowe na poziomie B2 ("exampleDe") i jego polskie tłumaczenie ("examplePl"),',
+    '   - quiz lukowy 4-opcjowy: "quizSentence" ze spacją i trzema podkreślnikami "___" w miejscu brakującego słowa/formy, dokładną poprawną odpowiedź "quizAnswer", oraz dokładnie 3 wiarygodne, gramatycznie pasujące dystraktory B2 w "quizDistractors" (różne od quizAnswer).',
+    '6. Wybierz 8–22 najbardziej wartościowych fiszek (pomijaj oczywiste podstawy A1, chyba że występują w nowym zwrocie B2).',
+    '7. Pole "lessonTitle" powinno być krótkim, zwięzłym tytułem tematu lekcji (np. "Medien & Technik", "Umweltschutz & Konsum").'
+  ].join('\n');
+
+  const responseSchema = {
+    type: 'OBJECT',
+    properties: {
+      lessonTitle: { type: 'STRING' },
+      cards: {
+        type: 'ARRAY',
+        items: {
+          type: 'OBJECT',
+          properties: {
+            term: { type: 'STRING' },
+            article: { type: 'STRING' },
+            plural: { type: 'STRING' },
+            partOfSpeech: {
+              type: 'STRING',
+              enum: ['noun', 'verb', 'adj', 'phrase', 'grammar']
+            },
+            verbForms: { type: 'STRING' },
+            translationPl: { type: 'STRING' },
+            exampleDe: { type: 'STRING' },
+            examplePl: { type: 'STRING' },
+            cardType: {
+              type: 'STRING',
+              enum: ['vocab', 'grammar']
+            },
+            grammarNote: { type: 'STRING' },
+            quizSentence: { type: 'STRING' },
+            quizAnswer: { type: 'STRING' },
+            quizDistractors: {
+              type: 'ARRAY',
+              items: { type: 'STRING' }
+            }
+          },
+          required: [
+            'term',
+            'partOfSpeech',
+            'translationPl',
+            'exampleDe',
+            'examplePl',
+            'cardType',
+            'quizSentence',
+            'quizAnswer',
+            'quizDistractors'
+          ]
+        }
+      }
+    },
+    required: ['lessonTitle', 'cards']
+  };
+
+  const requestPayload = {
+    contents: [
+      {
+        role: 'user',
+        parts: [
+          { text: prompt },
+          {
+            inlineData: {
+              mimeType: mimeType,
+              data: Utilities.base64Encode(bytes)
+            }
+          }
+        ]
+      }
+    ],
+    generationConfig: {
+      temperature: 0.2,
+      responseMimeType: 'application/json',
+      responseSchema: responseSchema
+    }
+  };
+
+  const response = UrlFetchApp.fetch(url, {
+    method: 'post',
+    contentType: 'application/json',
+    headers: {
+      'x-goog-api-key': apiKey
+    },
+    payload: JSON.stringify(requestPayload),
+    muteHttpExceptions: true
+  });
+
+  const code = response.getResponseCode();
+  const bodyText = response.getContentText();
+
+  if (code < 200 || code >= 300) {
+    throw new Error('Gemini API zwróciło błąd HTTP ' + code + ': ' + bodyText.substring(0, 300));
+  }
+
+  const parsedResponse = JSON.parse(bodyText);
+  const candidate = parsedResponse && parsedResponse.candidates && parsedResponse.candidates[0];
+  const partText = candidate && candidate.content && candidate.content.parts && candidate.content.parts[0] && candidate.content.parts[0].text;
+
+  if (!partText) {
+    throw new Error('Gemini API nie zwróciło treści tekstowej dla pliku ' + fileName);
+  }
+
+  const cleanedJson = stripMarkdownCodeFences(partText);
+  const extracted = JSON.parse(cleanedJson);
+
+  const sanitizedCards = [];
+  const rawCards = Array.isArray(extracted.cards) ? extracted.cards : [];
+  for (let i = 0; i < rawCards.length; i++) {
+    const cleanCard = sanitizeExtractedCard(rawCards[i]);
+    if (cleanCard) {
+      sanitizedCards.push(cleanCard);
+    }
+  }
+
+  return {
+    lessonTitle: String(extracted.lessonTitle || '').trim(),
+    cards: sanitizedCards
+  };
+}
+
+/**
+ * Sanitizes and enforces API_CONTRACT.md invariants on an extracted card.
+ */
+function sanitizeExtractedCard(raw) {
+  if (!raw || typeof raw !== 'object') {
+    return null;
+  }
+
+  let term = String(raw.term || '').trim().replace(/\s+/g, ' ');
+  const translationPl = String(raw.translationPl || '').trim();
+  if (!term || !translationPl) {
+    return null;
+  }
+
+  const validPos = { noun: true, verb: true, adj: true, phrase: true, grammar: true };
+  let partOfSpeech = String(raw.partOfSpeech || 'phrase').toLowerCase().trim();
+  if (!validPos[partOfSpeech]) {
+    partOfSpeech = 'phrase';
+  }
+
+  let cardType = String(raw.cardType || (partOfSpeech === 'grammar' ? 'grammar' : 'vocab')).toLowerCase().trim();
+  if (cardType !== 'vocab' && cardType !== 'grammar') {
+    cardType = partOfSpeech === 'grammar' ? 'grammar' : 'vocab';
+  }
+
+  let article = String(raw.article || '').trim();
+  if (partOfSpeech === 'noun') {
+    // Extract article from term if article field is empty
+    const match = term.match(/^(der|die|das)\s+(.+)$/i);
+    if (match) {
+      article = match[1].toLowerCase();
+      term = article + ' ' + match[2];
+    } else if (/^(der|die|das)$/i.test(article)) {
+      article = article.toLowerCase();
+      term = article + ' ' + term;
+    }
+  }
+
+  const plural = String(raw.plural || '').trim();
+  const verbForms = String(raw.verbForms || '').trim();
+  const exampleDe = String(raw.exampleDe || '').trim();
+  const examplePl = String(raw.examplePl || '').trim();
+  const grammarNote = String(raw.grammarNote || '').trim();
+
+  let quizAnswer = String(raw.quizAnswer || '').trim();
+  let quizSentence = String(raw.quizSentence || '').trim();
+  if (!quizAnswer) {
+    quizAnswer = term.replace(/^(der|die|das)\s+/i, '');
+  }
+  if (!quizSentence || quizSentence.indexOf('___') === -1) {
+    if (exampleDe && exampleDe.indexOf(quizAnswer) !== -1) {
+      quizSentence = exampleDe.replace(quizAnswer, '___');
+    } else {
+      quizSentence = exampleDe ? (exampleDe + ' (___)') : ('___ = ' + translationPl);
+    }
+  }
+
+  // Ensure exactly 3 unique distractors different from quizAnswer
+  const distractors = [];
+  const rawDistractors = Array.isArray(raw.quizDistractors) ? raw.quizDistractors : [];
+  const answerLower = quizAnswer.toLowerCase();
+  for (let i = 0; i < rawDistractors.length; i++) {
+    const d = String(rawDistractors[i] || '').trim();
+    if (d && d.toLowerCase() !== answerLower && distractors.indexOf(d) === -1) {
+      distractors.push(d);
+    }
+    if (distractors.length === 3) {
+      break;
+    }
+  }
+
+  const fallbackPool = ['Entscheidung', 'Erfahrung', 'Erklärung', 'Bedeutung', 'Möglichkeit', 'Veränderung'];
+  for (let i = 0; distractors.length < 3 && i < fallbackPool.length; i++) {
+    if (fallbackPool[i].toLowerCase() !== answerLower && distractors.indexOf(fallbackPool[i]) === -1) {
+      distractors.push(fallbackPool[i]);
+    }
+  }
+
+  return {
+    term: term,
+    article: article,
+    plural: plural,
+    partOfSpeech: partOfSpeech,
+    verbForms: verbForms,
+    translationPl: translationPl,
+    exampleDe: exampleDe,
+    examplePl: examplePl,
+    cardType: cardType,
+    grammarNote: grammarNote,
+    quizSentence: quizSentence,
+    quizAnswer: quizAnswer,
+    quizDistractors: distractors
+  };
+}
+
+/* ============================================================================
+ * VOCABULARY DEDUPLICATION & STORAGE
+ * ========================================================================== */
+
+function normalizeTerm(term) {
+  return String(term || '')
+    .toLowerCase()
+    .trim()
+    .replace(/\s+/g, ' ')
+    .replace(/[.,;:!?]+$/g, '');
+}
+
+function loadVocabularyStore(ss) {
+  const sheet = ss.getSheetByName(SHEETS.VOCABULARY);
+  const lastRow = sheet.getLastRow();
+  const rows = [];
+  const byNormalized = {};
+  const byId = {};
+
+  if (lastRow >= 2) {
+    const values = sheet.getRange(2, 1, lastRow - 1, SHEET_HEADERS.Vocabulary.length).getValues();
+    for (let i = 0; i < values.length; i++) {
+      const r = values[i];
+      if (!r[0]) {
+        continue;
+      }
+      const item = rowToVocabObject(r);
+      rows.push(item);
+      byNormalized[item.normalizedTerm] = item;
+      byId[item.id] = item;
+    }
+  }
+
+  return {
+    rows: rows,
+    byNormalized: byNormalized,
+    byId: byId
+  };
+}
+
+function mergeExtractedCards(vocabStore, cards, sourceLesson, todayStr) {
+  const mergedIds = [];
+  const nowIso = getNowIsoWarsaw();
+  const baseTs = Math.floor(Date.now() / 1000);
+  let seq = 1;
+
+  for (let i = 0; i < cards.length; i++) {
+    const c = cards[i];
+    const norm = normalizeTerm(c.term);
+    if (!norm) {
+      continue;
+    }
+
+    const existing = vocabStore.byNormalized[norm];
+    if (existing) {
+      // Merge & enrich missing details without duplicating or resetting SRS progress
+      if (!existing.article && c.article) existing.article = c.article;
+      if (!existing.plural && c.plural) existing.plural = c.plural;
+      if (!existing.verbForms && c.verbForms) existing.verbForms = c.verbForms;
+      if (!existing.grammarNote && c.grammarNote) existing.grammarNote = c.grammarNote;
+      if (!existing.exampleDe && c.exampleDe) existing.exampleDe = c.exampleDe;
+      if (!existing.examplePl && c.examplePl) existing.examplePl = c.examplePl;
+      if (!existing.quizSentence && c.quizSentence) {
+        existing.quizSentence = c.quizSentence;
+        existing.quizAnswer = c.quizAnswer;
+        existing.quizDistractors = c.quizDistractors;
+      }
+      if (c.translationPl && existing.translationPl.toLowerCase().indexOf(c.translationPl.toLowerCase()) === -1) {
+        // Keep concise translation without runaway concatenation
+        if (existing.translationPl.length < 60) {
+          existing.translationPl = existing.translationPl + '; ' + c.translationPl;
+        }
+      }
+      existing.sourceLesson = sourceLesson;
+      existing.updatedAt = nowIso;
+      mergedIds.push(existing.id);
+    } else {
+      let id = 'v_' + baseTs + '_' + seq;
+      while (vocabStore.byId[id]) {
+        seq++;
+        id = 'v_' + baseTs + '_' + seq;
+      }
+      seq++;
+
+      const newItem = {
+        id: id,
+        normalizedTerm: norm,
+        term: c.term,
+        article: c.article,
+        plural: c.plural,
+        partOfSpeech: c.partOfSpeech,
+        verbForms: c.verbForms,
+        translationPl: c.translationPl,
+        exampleDe: c.exampleDe,
+        examplePl: c.examplePl,
+        cardType: c.cardType,
+        grammarNote: c.grammarNote,
+        quizSentence: c.quizSentence,
+        quizAnswer: c.quizAnswer,
+        quizDistractors: c.quizDistractors,
+        sourceLesson: sourceLesson,
+        box: 1,
+        lapses: 0,
+        nextReviewDate: addDaysWarsaw(todayStr, 1),
+        createdAt: nowIso,
+        updatedAt: nowIso
+      };
+
+      vocabStore.rows.push(newItem);
+      vocabStore.byNormalized[norm] = newItem;
+      vocabStore.byId[id] = newItem;
+      mergedIds.push(id);
+    }
+  }
+
+  return mergedIds;
+}
+
+function saveVocabularyStore(ss, vocabStore) {
+  const sheet = ss.getSheetByName(SHEETS.VOCABULARY);
+  const colCount = SHEET_HEADERS.Vocabulary.length;
+  const existingRows = Math.max(0, sheet.getLastRow() - 1);
+
+  if (vocabStore.rows.length > 0) {
+    const matrix = vocabStore.rows.map(vocabObjectToRow);
+    sheet.getRange(2, 1, matrix.length, colCount).setValues(matrix);
+  }
+
+  if (existingRows > vocabStore.rows.length) {
+    sheet.getRange(2 + vocabStore.rows.length, 1, existingRows - vocabStore.rows.length, colCount).clearContent();
+  }
+}
+
+function rowToVocabObject(r) {
+  let distractors = [];
+  try {
+    distractors = JSON.parse(String(r[14] || '[]'));
+    if (!Array.isArray(distractors)) distractors = [];
+  } catch (e) {
+    distractors = [];
+  }
+
+  return {
+    id: String(r[0] || ''),
+    normalizedTerm: String(r[1] || normalizeTerm(r[2])),
+    term: String(r[2] || ''),
+    article: String(r[3] || ''),
+    plural: String(r[4] || ''),
+    partOfSpeech: String(r[5] || 'phrase'),
+    verbForms: String(r[6] || ''),
+    translationPl: String(r[7] || ''),
+    exampleDe: String(r[8] || ''),
+    examplePl: String(r[9] || ''),
+    cardType: String(r[10] || 'vocab'),
+    grammarNote: String(r[11] || ''),
+    quizSentence: String(r[12] || ''),
+    quizAnswer: String(r[13] || ''),
+    quizDistractors: distractors,
+    sourceLesson: String(r[15] || ''),
+    box: clampInt(Number(r[16] || 1), 1, 5),
+    lapses: Math.max(0, parseInt(r[17] || 0, 10) || 0),
+    nextReviewDate: formatCellDate(r[18]),
+    createdAt: String(r[19] || ''),
+    updatedAt: String(r[20] || '')
+  };
+}
+
+function vocabObjectToRow(v) {
+  return [
+    v.id,
+    v.normalizedTerm,
+    v.term,
+    v.article,
+    v.plural,
+    v.partOfSpeech,
+    v.verbForms,
+    v.translationPl,
+    v.exampleDe,
+    v.examplePl,
+    v.cardType,
+    v.grammarNote,
+    v.quizSentence,
+    v.quizAnswer,
+    JSON.stringify(v.quizDistractors || []),
+    v.sourceLesson,
+    v.box,
+    v.lapses,
+    v.nextReviewDate,
+    v.createdAt,
+    v.updatedAt
+  ];
+}
+
+function toApiCard(v, isNew) {
+  return {
+    id: v.id,
+    term: v.term,
+    article: v.article,
+    plural: v.plural,
+    partOfSpeech: v.partOfSpeech,
+    verbForms: v.verbForms,
+    translationPl: v.translationPl,
+    exampleDe: v.exampleDe,
+    examplePl: v.examplePl,
+    cardType: v.cardType,
+    grammarNote: v.grammarNote,
+    quizSentence: v.quizSentence,
+    quizAnswer: v.quizAnswer,
+    quizDistractors: Array.isArray(v.quizDistractors) ? v.quizDistractors : [],
+    sourceLesson: v.sourceLesson,
+    isNew: Boolean(isNew),
+    box: v.box,
+    lapses: v.lapses,
+    nextReviewDate: v.nextReviewDate
+  };
+}
+
+/* ============================================================================
+ * DAILY SESSION BUILDER (~70% NEW / ~30% REVIEW, OR REVIEW_ONLY FALLBACK)
+ * ========================================================================== */
+
+/**
+ * Builds today's DailySession (~20 cards) and persists it to the DailySession tab.
+ */
+function buildAndSaveDailySession(ss, newLessonCardIds, lessonTitle, todayStr) {
+  const vocabStore = loadVocabularyStore(ss);
+  const allCards = vocabStore.rows;
+  const generatedAt = getNowIsoWarsaw();
+
+  if (allCards.length === 0) {
+    saveDailySessionRows(ss, []);
+    return {
+      date: todayStr,
+      mode: 'empty',
+      lessonTitle: '',
+      generatedAt: generatedAt,
+      newCount: 0,
+      reviewCount: 0,
+      cards: []
+    };
+  }
+
+  const uniqueNewIds = [];
+  const newIdSet = {};
+  for (let i = 0; i < newLessonCardIds.length; i++) {
+    const id = newLessonCardIds[i];
+    if (vocabStore.byId[id] && !newIdSet[id]) {
+      newIdSet[id] = true;
+      uniqueNewIds.push(id);
+    }
+  }
+
+  let mode = 'review_only';
+  const selectedNew = [];
+  const selectedReview = [];
+
+  if (uniqueNewIds.length > 0) {
+    mode = 'lesson_plus_review';
+    const targetNew = Math.min(uniqueNewIds.length, Math.round(DAILY_TARGET_CARDS * NEW_CARD_RATIO));
+    for (let i = 0; i < targetNew; i++) {
+      selectedNew.push(vocabStore.byId[uniqueNewIds[i]]);
+    }
+
+    const chosenSet = {};
+    for (let i = 0; i < selectedNew.length; i++) {
+      chosenSet[selectedNew[i].id] = true;
+    }
+
+    // Fill remaining slots with highest-priority spaced repetition review cards
+    const reviewCandidates = allCards.filter(function (c) {
+      return !chosenSet[c.id];
+    });
+    sortReviewCandidates(reviewCandidates, todayStr, '');
+
+    const remainingSlots = Math.max(0, DAILY_TARGET_CARDS - selectedNew.length);
+    for (let i = 0; i < reviewCandidates.length && selectedReview.length < remainingSlots; i++) {
+      selectedReview.push(reviewCandidates[i]);
+      chosenSet[reviewCandidates[i].id] = true;
+    }
+
+    // If review pool was smaller than remaining slots, top up with extra new cards from today's lesson
+    for (let i = targetNew; i < uniqueNewIds.length && (selectedNew.length + selectedReview.length) < DAILY_TARGET_CARDS; i++) {
+      const extraCard = vocabStore.byId[uniqueNewIds[i]];
+      if (extraCard && !chosenSet[extraCard.id]) {
+        selectedNew.push(extraCard);
+        chosenSet[extraCard.id] = true;
+      }
+    }
+  } else {
+    // No new files today -> review_only session from overdue SRS + most recent lesson
+    mode = 'review_only';
+    const latestSourceLesson = findLatestSourceLesson(allCards);
+    const candidates = allCards.slice();
+    sortReviewCandidates(candidates, todayStr, latestSourceLesson);
+
+    const count = Math.min(DAILY_TARGET_CARDS, candidates.length);
+    for (let i = 0; i < count; i++) {
+      selectedReview.push(candidates[i]);
+    }
+  }
+
+  // Interleave 2 new cards : 1 review card for engaging study flow
+  const orderedEntries = [];
+  let ni = 0;
+  let ri = 0;
+  while (ni < selectedNew.length || ri < selectedReview.length) {
+    for (let k = 0; k < 2 && ni < selectedNew.length; k++) {
+      orderedEntries.push({ card: selectedNew[ni++], isNew: true });
+    }
+    if (ri < selectedReview.length) {
+      orderedEntries.push({ card: selectedReview[ri++], isNew: false });
+    }
+  }
+
+  const effectiveTitle = lessonTitle || (mode === 'review_only' ? 'Powtórka DSD B2' : 'Lekcja DSD B2');
+
+  const sessionRows = orderedEntries.map(function (entry, idx) {
+    return [
+      todayStr,
+      mode,
+      effectiveTitle,
+      generatedAt,
+      entry.card.id,
+      entry.isNew ? 'TRUE' : 'FALSE',
+      idx + 1
+    ];
+  });
+  saveDailySessionRows(ss, sessionRows);
+
+  const apiCards = orderedEntries.map(function (entry) {
+    return toApiCard(entry.card, entry.isNew);
+  });
+
+  return {
+    date: todayStr,
+    mode: mode,
+    lessonTitle: effectiveTitle,
+    generatedAt: generatedAt,
+    newCount: selectedNew.length,
+    reviewCount: selectedReview.length,
+    cards: apiCards
+  };
+}
+
+/**
+ * Returns today's DailySession from sheet (joined with live Vocabulary SRS state).
+ * If no session exists for today yet, automatically builds a review_only session
+ * from existing Vocabulary so the 7-day habit works seamlessly.
+ */
+function getOrBuildTodaySession() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  ensureAllSheetsExist(ss);
+
+  const todayStr = formatDateWarsaw(new Date());
+  const sessionSheet = ss.getSheetByName(SHEETS.DAILY_SESSION);
+  const lastRow = sessionSheet.getLastRow();
+
+  if (lastRow >= 2) {
+    const values = sessionSheet.getRange(2, 1, lastRow - 1, SHEET_HEADERS.DailySession.length).getValues();
+    const firstDate = formatCellDate(values[0][0]);
+
+    if (firstDate === todayStr) {
+      const vocabStore = loadVocabularyStore(ss);
+      const mode = String(values[0][1] || 'review_only');
+      const lessonTitle = String(values[0][2] || '');
+      const generatedAt = String(values[0][3] || getNowIsoWarsaw());
+
+      const cards = [];
+      let newCount = 0;
+      let reviewCount = 0;
+
+      for (let i = 0; i < values.length; i++) {
+        const cardId = String(values[i][4] || '').trim();
+        if (!cardId) continue;
+        const vocab = vocabStore.byId[cardId];
+        if (!vocab) continue;
+
+        const isNew = values[i][5] === true || String(values[i][5]).toUpperCase() === 'TRUE';
+        if (isNew) newCount++; else reviewCount++;
+        cards.push(toApiCard(vocab, isNew));
+      }
+
+      if (cards.length > 0) {
+        return {
+          date: todayStr,
+          mode: mode,
+          lessonTitle: lessonTitle,
+          generatedAt: generatedAt,
+          newCount: newCount,
+          reviewCount: reviewCount,
+          cards: cards
+        };
+      }
+    }
+  }
+
+  // Fallback: build today's review_only session (or empty if no vocab yet)
+  const fallbackTitle = getConfigValue('lastLessonTitle') || 'Powtórka DSD B2';
+  return buildAndSaveDailySession(ss, [], fallbackTitle, todayStr);
+}
+
+function saveDailySessionRows(ss, rows) {
+  const sheet = ss.getSheetByName(SHEETS.DAILY_SESSION);
+  const colCount = SHEET_HEADERS.DailySession.length;
+  const existingRows = Math.max(0, sheet.getLastRow() - 1);
+
+  if (rows.length > 0) {
+    sheet.getRange(2, 1, rows.length, colCount).setValues(rows);
+  }
+  if (existingRows > rows.length) {
+    sheet.getRange(2 + rows.length, 1, existingRows - rows.length, colCount).clearContent();
+  }
+}
+
+function sortReviewCandidates(cards, todayStr, latestSourceLesson) {
+  cards.sort(function (a, b) {
+    // 1. Overdue cards first
+    const aDue = (!a.nextReviewDate || a.nextReviewDate <= todayStr) ? 0 : 1;
+    const bDue = (!b.nextReviewDate || b.nextReviewDate <= todayStr) ? 0 : 1;
+    if (aDue !== bDue) return aDue - bDue;
+
+    // 2. Lowest Leitner box first
+    if (a.box !== b.box) return a.box - b.box;
+
+    // 3. Highest lapses first (hardest words)
+    if (a.lapses !== b.lapses) return b.lapses - a.lapses;
+
+    // 4. Boost cards from the most recent lesson on review_only days
+    if (latestSourceLesson) {
+      const aLatest = a.sourceLesson === latestSourceLesson ? 0 : 1;
+      const bLatest = b.sourceLesson === latestSourceLesson ? 0 : 1;
+      if (aLatest !== bLatest) return aLatest - bLatest;
+    }
+
+    // 5. Oldest nextReviewDate first
+    return String(a.nextReviewDate || '').localeCompare(String(b.nextReviewDate || ''));
+  });
+}
+
+function findLatestSourceLesson(cards) {
+  let latestDate = '';
+  let latestLesson = '';
+  for (let i = 0; i < cards.length; i++) {
+    const updated = String(cards[i].updatedAt || cards[i].createdAt || '');
+    if (updated > latestDate && cards[i].sourceLesson) {
+      latestDate = updated;
+      latestLesson = cards[i].sourceLesson;
+    }
+  }
+  return latestLesson;
+}
+
+/* ============================================================================
+ * SPACED REPETITION ENGINE (LEITNER / SM-2 HYBRID)
+ * ========================================================================== */
+
+/**
+ * Applies review results [{ id, knew }] to Vocabulary sheet and updates streakDays.
+ *
+ * @param {Array<{id: string, knew: boolean}>} results
+ * @returns {number} Count of updated cards
+ */
+function applyReviewResults(results) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  ensureAllSheetsExist(ss);
+
+  const vocabStore = loadVocabularyStore(ss);
+  const todayStr = formatDateWarsaw(new Date());
+  const nowIso = getNowIsoWarsaw();
+  let updatedCount = 0;
+
+  for (let i = 0; i < results.length; i++) {
+    const item = results[i];
+    if (!item || !item.id) continue;
+
+    const card = vocabStore.byId[String(item.id)];
+    if (!card) continue;
+
+    const knew = Boolean(item.knew);
+    if (knew) {
+      card.box = clampInt(card.box + 1, 1, 5);
+      const intervalDays = LEITNER_INTERVALS[card.box] || 1;
+      card.nextReviewDate = addDaysWarsaw(todayStr, intervalDays);
+    } else {
+      card.box = 1;
+      card.lapses = card.lapses + 1;
+      card.nextReviewDate = addDaysWarsaw(todayStr, 1);
+    }
+
+    card.updatedAt = nowIso;
+    updatedCount++;
+  }
+
+  if (updatedCount > 0) {
+    saveVocabularyStore(ss, vocabStore);
+    updateStreakAfterReview(todayStr);
+    logEvent('INFO', 'submitReview', 'Zaktualizowano wyniki powtórki', {
+      updated: updatedCount
+    });
+  }
+
+  return updatedCount;
+}
+
+function updateStreakAfterReview(todayStr) {
+  const lastReviewDate = getConfigValue('lastReviewDate') || '';
+  const currentStreak = parseInt(getConfigValue('streakDays') || '0', 10) || 0;
+
+  if (lastReviewDate === todayStr) {
+    return;
+  }
+
+  const yesterdayStr = addDaysWarsaw(todayStr, -1);
+  const nextStreak = (lastReviewDate === yesterdayStr) ? (currentStreak + 1) : 1;
+
+  setConfigValue('streakDays', String(nextStreak), 'Aktualna seria dni z powtórką');
+  setConfigValue('lastReviewDate', todayStr, 'Data ostatniej ukończonej powtórki (YYYY-MM-DD)');
+}
+
+function getStats() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  ensureAllSheetsExist(ss);
+
+  const vocabStore = loadVocabularyStore(ss);
+  const totalVocab = vocabStore.rows.length;
+  let masteredCount = 0;
+  for (let i = 0; i < vocabStore.rows.length; i++) {
+    if (vocabStore.rows[i].box >= 4) {
+      masteredCount++;
+    }
+  }
+
+  // Calculate active streak (0 if missed more than 1 full day)
+  const todayStr = formatDateWarsaw(new Date());
+  const yesterdayStr = addDaysWarsaw(todayStr, -1);
+  const lastReviewDate = getConfigValue('lastReviewDate') || '';
+  const storedStreak = parseInt(getConfigValue('streakDays') || '0', 10) || 0;
+  const activeStreak = (lastReviewDate === todayStr || lastReviewDate === yesterdayStr) ? storedStreak : 0;
+
+  const props = PropertiesService.getScriptProperties();
+  const lastSyncAt = props.getProperty(PROPS.LAST_SYNC_AT) || getConfigValue('lastSyncAt') || '';
+
+  return {
+    totalVocab: totalVocab,
+    masteredCount: masteredCount,
+    streakDays: activeStreak,
+    lastSyncAt: lastSyncAt
+  };
+}
+
+/* ============================================================================
+ * PROCESSED FILES, CONFIG, LOGS & DRIVE HELPERS
+ * ========================================================================== */
+
+function loadProcessedFilesMap(ss) {
+  const sheet = ss.getSheetByName(SHEETS.PROCESSED_FILES);
+  const lastRow = sheet.getLastRow();
+  const map = {};
+
+  if (lastRow >= 2) {
+    const values = sheet.getRange(2, 1, lastRow - 1, SHEET_HEADERS.ProcessedFiles.length).getValues();
+    for (let i = 0; i < values.length; i++) {
+      const fileId = String(values[i][0] || '').trim();
+      if (!fileId) continue;
+      map[fileId] = {
+        rowNumber: i + 2,
+        fileId: fileId,
+        fileName: String(values[i][1] || ''),
+        folder: String(values[i][2] || ''),
+        mimeType: String(values[i][3] || ''),
+        lastUpdatedMs: Number(values[i][4] || 0),
+        processedAt: String(values[i][5] || ''),
+        lessonTitle: String(values[i][6] || ''),
+        cardsExtracted: Number(values[i][7] || 0),
+        status: String(values[i][8] || ''),
+        notes: String(values[i][9] || '')
+      };
+    }
+  }
+  return map;
+}
+
+function recordProcessedFile(ss, processedMap, entry) {
+  const sheet = ss.getSheetByName(SHEETS.PROCESSED_FILES);
+  const rowValues = [
+    entry.fileId,
+    entry.fileName,
+    entry.folder,
+    entry.mimeType,
+    entry.lastUpdatedMs,
+    entry.processedAt,
+    entry.lessonTitle,
+    entry.cardsExtracted,
+    entry.status,
+    entry.notes
+  ];
+
+  const existing = processedMap[entry.fileId];
+  if (existing && existing.rowNumber) {
+    sheet.getRange(existing.rowNumber, 1, 1, rowValues.length).setValues([rowValues]);
+    entry.rowNumber = existing.rowNumber;
+  } else {
+    sheet.appendRow(rowValues);
+    entry.rowNumber = sheet.getLastRow();
+  }
+  processedMap[entry.fileId] = entry;
+}
+
+function ensureDriveFolders() {
+  const props = PropertiesService.getScriptProperties();
+
+  const rootFolder = getOrCreateFolderByIdOrName(
+    props.getProperty(PROPS.ROOT_FOLDER_ID),
+    ROOT_FOLDER_NAME,
+    null
+  );
+  props.setProperty(PROPS.ROOT_FOLDER_ID, rootFolder.getId());
+
+  const notabilityFolder = getOrCreateFolderByIdOrName(
+    props.getProperty(PROPS.NOTABILITY_FOLDER_ID),
+    NOTABILITY_FOLDER_NAME,
+    rootFolder
+  );
+  props.setProperty(PROPS.NOTABILITY_FOLDER_ID, notabilityFolder.getId());
+
+  const zeszytFolder = getOrCreateFolderByIdOrName(
+    props.getProperty(PROPS.ZESZYT_FOLDER_ID),
+    ZESZYT_FOLDER_NAME,
+    rootFolder
+  );
+  props.setProperty(PROPS.ZESZYT_FOLDER_ID, zeszytFolder.getId());
+
+  return {
+    root: rootFolder,
+    notability: notabilityFolder,
+    zeszyt: zeszytFolder
+  };
+}
+
+function getOrCreateFolderByIdOrName(folderId, folderName, parentFolder) {
+  if (folderId) {
+    try {
+      const existing = DriveApp.getFolderById(folderId);
+      if (existing && !existing.isTrashed()) {
+        return existing;
+      }
+    } catch (e) {
+      // Folder was deleted or inaccessible — recreate below
+    }
+  }
+
+  const iter = parentFolder
+    ? parentFolder.getFoldersByName(folderName)
+    : DriveApp.getFoldersByName(folderName);
+
+  while (iter.hasNext()) {
+    const candidate = iter.next();
+    if (!candidate.isTrashed()) {
+      return candidate;
+    }
+  }
+
+  return parentFolder
+    ? parentFolder.createFolder(folderName)
+    : DriveApp.createFolder(folderName);
+}
+
+function areFoldersReady() {
+  const props = PropertiesService.getScriptProperties();
+  const nId = props.getProperty(PROPS.NOTABILITY_FOLDER_ID);
+  const zId = props.getProperty(PROPS.ZESZYT_FOLDER_ID);
+  if (!nId || !zId) return false;
+
+  try {
+    const nf = DriveApp.getFolderById(nId);
+    const zf = DriveApp.getFolderById(zId);
+    return Boolean(nf && !nf.isTrashed() && zf && !zf.isTrashed());
+  } catch (e) {
+    return false;
+  }
+}
+
+function ensureAllSheetsExist(ss) {
+  if (!ss.getSheetByName(SHEETS.VOCABULARY)) {
+    ensureSheetWithHeaders(ss, SHEETS.VOCABULARY, SHEET_HEADERS.Vocabulary, '#1e3a8a');
+  }
+  if (!ss.getSheetByName(SHEETS.DAILY_SESSION)) {
+    ensureSheetWithHeaders(ss, SHEETS.DAILY_SESSION, SHEET_HEADERS.DailySession, '#0f766e');
+  }
+  if (!ss.getSheetByName(SHEETS.PROCESSED_FILES)) {
+    ensureSheetWithHeaders(ss, SHEETS.PROCESSED_FILES, SHEET_HEADERS.ProcessedFiles, '#475569');
+  }
+  if (!ss.getSheetByName(SHEETS.CONFIG)) {
+    ensureSheetWithHeaders(ss, SHEETS.CONFIG, SHEET_HEADERS.Config, '#7c3aed');
+  }
+  if (!ss.getSheetByName(SHEETS.LOGS)) {
+    ensureSheetWithHeaders(ss, SHEETS.LOGS, SHEET_HEADERS.Logs, '#334155');
+  }
+}
+
+function ensureSheetWithHeaders(ss, name, headers, headerColor) {
+  let sheet = ss.getSheetByName(name);
+  if (!sheet) {
+    sheet = ss.insertSheet(name);
+  }
+  const headerRange = sheet.getRange(1, 1, 1, headers.length);
+  const existingHeader = headerRange.getValues()[0];
+  const needsHeaders = !existingHeader[0];
+
+  if (needsHeaders) {
+    headerRange.setValues([headers]);
+  }
+  headerRange
+    .setFontWeight('bold')
+    .setBackground(headerColor)
+    .setFontColor('#ffffff');
+  sheet.setFrozenRows(1);
+
+  return sheet;
+}
+
+function getConfigValue(key) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) return '';
+  const sheet = ss.getSheetByName(SHEETS.CONFIG);
+  if (!sheet || sheet.getLastRow() < 2) return '';
+
+  const values = sheet.getRange(2, 1, sheet.getLastRow() - 1, 2).getValues();
+  for (let i = 0; i < values.length; i++) {
+    if (String(values[i][0]) === key) {
+      return String(values[i][1] !== undefined && values[i][1] !== null ? values[i][1] : '');
+    }
+  }
+  return '';
+}
+
+function setConfigValue(key, value, description) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) return;
+  let sheet = ss.getSheetByName(SHEETS.CONFIG);
+  if (!sheet) {
+    sheet = ensureSheetWithHeaders(ss, SHEETS.CONFIG, SHEET_HEADERS.Config, '#7c3aed');
+  }
+
+  const nowIso = getNowIsoWarsaw();
+  const lastRow = sheet.getLastRow();
+  if (lastRow >= 2) {
+    const keys = sheet.getRange(2, 1, lastRow - 1, 1).getValues();
+    for (let i = 0; i < keys.length; i++) {
+      if (String(keys[i][0]) === key) {
+        sheet.getRange(i + 2, 2, 1, 3).setValues([[String(value), nowIso, description || '']]);
+        return;
+      }
+    }
+  }
+  sheet.appendRow([key, String(value), nowIso, description || '']);
+}
+
+function logEvent(level, action, message, details) {
+  try {
+    const ts = getNowIsoWarsaw();
+    const detailsStr = details ? JSON.stringify(details).substring(0, 1000) : '';
+    Logger.log('[' + level + '] ' + action + ': ' + message + (detailsStr ? ' ' + detailsStr : ''));
+
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    if (!ss) return;
+    let sheet = ss.getSheetByName(SHEETS.LOGS);
+    if (!sheet) {
+      sheet = ensureSheetWithHeaders(ss, SHEETS.LOGS, SHEET_HEADERS.Logs, '#334155');
+    }
+    sheet.appendRow([ts, level, action, String(message || ''), detailsStr]);
+
+    // Trim old log rows periodically so the sheet stays fast
+    const totalRows = sheet.getLastRow() - 1;
+    if (totalRows > MAX_LOG_ROWS + 100) {
+      sheet.deleteRows(2, totalRows - MAX_LOG_ROWS);
+    }
+  } catch (e) {
+    Logger.log('logEvent error: ' + e.message);
+  }
+}
+
+/* ============================================================================
+ * AUTH, DATE & UTILITY HELPERS
+ * ========================================================================== */
+
+function checkPinOrError(providedPin) {
+  const props = PropertiesService.getScriptProperties();
+  const expectedPin = (props.getProperty(PROPS.SECRET_PIN) || '').trim();
+
+  if (!expectedPin) {
+    return {
+      ok: false,
+      error: 'Backend nie jest jeszcze skonfigurowany (brak SECRET_PIN). Uruchom setupProject() w Google Sheets.',
+      code: 'UNAUTHORIZED'
+    };
+  }
+
+  if (!providedPin || !safeEquals(providedPin, expectedPin)) {
+    return {
+      ok: false,
+      error: 'Nieprawidłowy kod PIN.',
+      code: 'UNAUTHORIZED'
+    };
+  }
+
+  return null;
+}
+
+function safeEquals(a, b) {
+  const strA = String(a || '');
+  const strB = String(b || '');
+  if (strA.length !== strB.length) return false;
+  let diff = 0;
+  for (let i = 0; i < strA.length; i++) {
+    diff |= strA.charCodeAt(i) ^ strB.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+function generateSecretPin() {
+  const chars = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+  let out = 'DSD-';
+  for (let i = 0; i < 6; i++) {
+    out += chars.charAt(Math.floor(Math.random() * chars.length));
+  }
+  return out;
+}
+
+function jsonResponse(obj) {
+  return ContentService
+    .createTextOutput(JSON.stringify(obj))
+    .setMimeType(ContentService.MimeType.JSON);
+}
+
+function formatDateWarsaw(date) {
+  return Utilities.formatDate(date, TIMEZONE, 'yyyy-MM-dd');
+}
+
+function getNowIsoWarsaw() {
+  // Produces ISO-8601 with Warsaw offset, e.g. 2026-11-30T15:41:02+01:00
+  const raw = Utilities.formatDate(new Date(), TIMEZONE, "yyyy-MM-dd'T'HH:mm:ssZ");
+  return raw.replace(/([+-]\d{2})(\d{2})$/, '$1:$2');
+}
+
+function getMinutesWarsaw(date) {
+  const hh = parseInt(Utilities.formatDate(date, TIMEZONE, 'HH'), 10);
+  const mm = parseInt(Utilities.formatDate(date, TIMEZONE, 'mm'), 10);
+  return hh * 60 + mm;
+}
+
+function getDayOfWeekFromDateStr(dateStr) {
+  const parts = String(dateStr).split('-');
+  const y = parseInt(parts[0], 10);
+  const m = parseInt(parts[1], 10) - 1;
+  const d = parseInt(parts[2], 10);
+  return new Date(Date.UTC(y, m, d)).getUTCDay(); // 0=Sun..6=Sat
+}
+
+function addDaysWarsaw(dateStr, days) {
+  const parts = String(dateStr).split('-');
+  const y = parseInt(parts[0], 10);
+  const m = parseInt(parts[1], 10) - 1;
+  const d = parseInt(parts[2], 10);
+  const dt = new Date(Date.UTC(y, m, d + days));
+  const yy = dt.getUTCFullYear();
+  const mm = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(dt.getUTCDate()).padStart(2, '0');
+  return yy + '-' + mm + '-' + dd;
+}
+
+function formatCellDate(val) {
+  if (!val) return '';
+  if (val instanceof Date) {
+    return formatDateWarsaw(val);
+  }
+  return String(val).trim().substring(0, 10);
+}
+
+function normalizeMimeType(mimeType, fileName) {
+  const lowerMime = String(mimeType || '').toLowerCase().trim();
+  if (lowerMime === 'image/jpg') return 'image/jpeg';
+  if (SUPPORTED_MIME_TYPES[lowerMime]) return lowerMime;
+
+  const lowerName = String(fileName || '').toLowerCase();
+  if (lowerName.endsWith('.pdf')) return 'application/pdf';
+  if (lowerName.endsWith('.jpg') || lowerName.endsWith('.jpeg')) return 'image/jpeg';
+  if (lowerName.endsWith('.png')) return 'image/png';
+  if (lowerName.endsWith('.webp')) return 'image/webp';
+  if (lowerName.endsWith('.heic')) return 'image/heic';
+  if (lowerName.endsWith('.heif')) return 'image/heif';
+  return lowerMime;
+}
+
+function stripMarkdownCodeFences(text) {
+  let cleaned = String(text || '').trim();
+  if (cleaned.indexOf('```') === 0) {
+    cleaned = cleaned.replace(/^```[a-zA-Z]*\s*/, '').replace(/\s*```$/, '');
+  }
+  return cleaned.trim();
+}
+
+function stripExtension(fileName) {
+  return String(fileName || '').replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim();
+}
+
+function sanitizeFileName(name) {
+  return String(name || 'zeszyt.jpg').replace(/[\\\/:*?"<>|]+/g, '_').trim();
+}
+
+function clampInt(val, min, max) {
+  const n = parseInt(val, 10);
+  if (isNaN(n)) return min;
+  return Math.max(min, Math.min(max, n));
+}
+
+function showUiAlert(title, message) {
+  try {
+    SpreadsheetApp.getUi().alert(title, message, SpreadsheetApp.getUi().ButtonSet.OK);
+  } catch (e) {
+    Logger.log(title + ': ' + message);
+  }
+}

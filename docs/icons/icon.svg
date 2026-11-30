@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#141923"/>
+      <stop offset="100%" stop-color="#0B0E14"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#3B82F6"/>
+      <stop offset="100%" stop-color="#2563EB"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <rect x="28" y="28" width="456" height="456" rx="92" fill="none" stroke="#1F2736" stroke-width="8"/>
+  <!-- Stacked flashcard silhouette -->
+  <rect x="96" y="102" width="320" height="224" rx="32" fill="#1F2736" transform="rotate(-4 256 214)"/>
+  <rect x="96" y="114" width="320" height="224" rx="32" fill="url(#accent)"/>
+  <!-- B2 Typography -->
+  <text x="256" y="256" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="136" font-weight="800" fill="#FFFFFF" letter-spacing="-4">B2</text>
+  <!-- Subtle DE pill & German tricolor bar -->
+  <text x="256" y="394" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="40" font-weight="700" fill="#94A3B8" letter-spacing="6">DSD • DE</text>
+  <g transform="translate(156, 422)">
+    <rect x="0" y="0" width="66" height="10" rx="5" fill="#475569"/>
+    <rect x="67" y="0" width="66" height="10" rx="5" fill="#EF4444"/>
+    <rect x="134" y="0" width="66" height="10" rx="5" fill="#F59E0B"/>
+  </g>
+</svg>

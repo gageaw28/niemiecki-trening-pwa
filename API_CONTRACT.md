@@ -1,0 +1,109 @@
+# API Contract: Niemiecki DSD B2 × Trening PWA
+
+Project root: `C:\Users\natan\.gemini\antigravity\scratch\niemiecki-trening-pwa`
+
+## Architecture Overview
+- **Frontend (`docs/`)**: Static PWA hosted on GitHub Pages (`/docs`). Talks to Google Apps Script Web App URL via HTTPS `fetch`.
+- **Backend (`backend/Code.gs`)**: Google Apps Script Web App bound to a Google Sheet, reading Google Drive folders (`Notability` and `Zeszyt`), calling Gemini API (`gemini-2.5-flash`), storing vocab & Spaced Repetition in Google Sheets, and running a precise `Europe/Warsaw` schedule trigger:
+  - Monday: `13:35`
+  - Tuesday: `15:40`
+  - Wednesday: `15:40`
+  - Thursday: `16:30`
+  - Friday: `15:40`
+  - Saturday & Sunday: `09:00`
+
+## CORS-Safe Transport (Important for Google Apps Script!)
+- **GET requests**: `?action=<action>&pin=<SECRET_PIN>`
+- **POST requests**: Always sent with `Content-Type: text/plain;charset=utf-8` (avoids CORS preflight `OPTIONS` failure in GAS!) and a JSON-stringified body:
+  ```json
+  { "action": "<action>", "pin": "<SECRET_PIN>", "payload": { ... } }
+  ```
+- Every response returns `ContentService.createTextOutput(JSON.stringify(...)).setMimeType(ContentService.MimeType.JSON)`.
+- Error format: `{ "ok": false, "error": "Human-readable Polish message", "code": "UNAUTHORIZED|NO_KEY|ERROR" }`.
+
+## Card Object Schema
+```json
+{
+  "id": "v_1732990000_1",
+  "term": "die Entwicklung",
+  "article": "die",
+  "plural": "die Entwicklungen",
+  "partOfSpeech": "noun",
+  "verbForms": "",
+  "translationPl": "rozwój, ewolucja",
+  "exampleDe": "Die technische Entwicklung verändert unseren Alltag.",
+  "examplePl": "Rozwój technologiczny zmienia naszą codzienność.",
+  "cardType": "vocab",
+  "grammarNote": "",
+  "quizSentence": "Die technische ___ verändert unseren Alltag.",
+  "quizAnswer": "Entwicklung",
+  "quizDistractors": ["Entscheidung", "Erfahrung", "Erklärung"],
+  "sourceLesson": "2026-11-30 Notability: Medien & Technik",
+  "isNew": true,
+  "box": 1,
+  "lapses": 0,
+  "nextReviewDate": "2026-12-01"
+}
+```
+- `cardType`: `"vocab"` or `"grammar"`.
+- `partOfSpeech`: `"noun" | "verb" | "adj" | "phrase" | "grammar"`.
+- `isNew`: `true` if from the latest lesson (~70% target), `false` if spaced-repetition review (~30% target, or 100% on no-new-lesson review days).
+- `term` ALWAYS includes the article for nouns (e.g. `"die Entwicklung"`) and reflexive/preposition for verbs when relevant (e.g. `"sich interessieren für (+ Akk.)"`).
+
+## Endpoints
+
+### 1. `GET ?action=getSession&pin=...`
+Returns today's active daily session:
+```json
+{
+  "ok": true,
+  "session": {
+    "date": "2026-11-30",
+    "mode": "lesson_plus_review",
+    "lessonTitle": "Medien & Technik (Notability + Zeszyt)",
+    "generatedAt": "2026-11-30T15:41:02+01:00",
+    "newCount": 14,
+    "reviewCount": 6,
+    "cards": [ /* Card[] */ ]
+  },
+  "stats": {
+    "totalVocab": 128,
+    "masteredCount": 54,
+    "streakDays": 6,
+    "lastSyncAt": "2026-11-30T15:41:02+01:00"
+  }
+}
+```
+- `mode`: `"lesson_plus_review"` | `"review_only"` | `"empty"`.
+
+### 2. `POST` `action: "submitReview"`
+Payload:
+```json
+{
+  "results": [
+    { "id": "v_1732990000_1", "knew": true },
+    { "id": "v_1732990000_2", "knew": false }
+  ]
+}
+```
+Updates Leitner/SM-2 box, `nextReviewDate`, `lapses`, and streak in Google Sheets.
+Response: `{ "ok": true, "updated": 2, "stats": { ... } }`.
+
+### 3. `POST` `action: "triggerSync"`
+Payload: `{ "force": false }`
+Scans Google Drive folders (`Notability` & `Zeszyt`) for new/modified PDFs & images, extracts DSD B2 cards via Gemini API, deduplicates & merges into `Vocabulary` sheet, rebuilds `DailySession`, and returns the exact same shape as `getSession`.
+
+### 4. `POST` `action: "uploadPhoto"`
+Payload:
+```json
+{
+  "fileName": "zeszyt_2026-11-30.jpg",
+  "mimeType": "image/jpeg",
+  "base64Data": "<raw base64 without data: prefix>",
+  "syncAfter": true
+}
+```
+Saves the photo into the `Zeszyt` Google Drive folder and (when `syncAfter: true`) immediately runs `syncDailyLesson()`, returning `{ "ok": true, "fileId": "...", "session": { ... }, "stats": { ... } }`.
+
+### 5. `GET ?action=health&pin=...`
+Returns `{ "ok": true, "version": "1.0.0", "timezone": "Europe/Warsaw", "hasGeminiKey": true, "foldersReady": true }`.
