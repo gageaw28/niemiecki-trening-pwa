@@ -1,5 +1,5 @@
-/* Service Worker — Niemiecki DSD B2 PWA */
-const CACHE_NAME = 'dsd-b2-pwa-v2';
+/* Service Worker — Nauka Niemieckiego PWA */
+const CACHE_NAME = 'niemiecki-pwa-v3';
 const APP_SHELL = [
   './',
   './index.html',

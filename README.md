@@ -1,8 +1,8 @@
-# Niemiecki DSD B2 × Trening PWA
+# Nauka Niemieckiego — Trening PWA
 
-Lekka, mobilna aplikacja webowa (PWA) zaprojektowana do szybkiej nauki niemieckiego na poziomie **DSD B2** w przerwach między seriami treningowymi (np. równolegle z aplikacją **Hevy**) oraz podczas 5-minutowego podsumowania po treningu.
+Lekka, mobilna aplikacja webowa (PWA) zaprojektowana do szybkiej nauki i powtórek z **lekcji języka niemieckiego** (np. w przerwach między seriami treningowymi lub w trakcie 5-minutowego podsumowania dnia).
 
-System automatycznie pobiera Twoje notatki z **Notability (iPad Air M3)** oraz zdjęcia zeszytu z **iPhone'a 16 Pro Max**, zamienia je przez **Gemini API** w fiszki i quizy kontekstowe, przechowuje w **Google Sheets** z algorytmem powtórek (Spaced Repetition) i serwuje codzienną sesję w aplikacji na **GitHub Pages**.
+System automatycznie pobiera Twoje notatki z **Notability (folder `Notability/Niemiecki`)** oraz zdjęcia zeszytu z folderu **`Zeszyt`**, zamienia je przez **Gemini API** w fiszki i quizy kontekstowe, przechowuje w **Google Sheets** z algorytmem powtórek (Spaced Repetition) i serwuje codzienną sesję w aplikacji na **GitHub Pages**.
 
 ---
 
@@ -10,8 +10,8 @@ System automatycznie pobiera Twoje notatki z **Notability (iPad Air M3)** oraz z
 
 ```mermaid
 flowchart LR
-    A["Notability (iPad Air M3)<br/>Auto-Backup PDF"] --> C["Google Drive<br/>Niemiecki DSD/Notability"]
-    B["iPhone 16 Pro Max<br/>Apple Shortcut / Aparat PWA"] --> D["Google Drive<br/>Niemiecki DSD/Zeszyt"]
+    A["Notability (iPad Air M3)<br/>Auto-Backup PDF"] --> C["Google Drive<br/>Notability/Niemiecki"]
+    B["iPhone<br/>Apple Shortcut / Aparat PWA"] --> D["Google Drive<br/>Nauka Niemieckiego/Zeszyt"]
     C --> E["Google Apps Script<br/>Harmonogram + Web App API"]
     D --> E
     E <--> F["Gemini API<br/>(gemini-2.5-flash)"]
@@ -24,11 +24,12 @@ flowchart LR
 
 ---
 
-## Funkcje dopasowane do treningu (Hevy) + DSD B2
+## Funkcje aplikacji
 
-- **Obsługa jedną ręką między seriami:** duże kafelki, brak wpisywania tekstu na klawiaturze, wyraźny kontrast (motyw ciemny i jasny) oraz wsparcie `safe-area` dla iPhone 16 Pro Max i iPad Air M3.
+- **Obsługa jedną ręką:** duże kafelki, brak wpisywania tekstu na klawiaturze, wyraźny kontrast (motyw ciemny i jasny) oraz wsparcie `safe-area` dla iPhone'a i iPada.
+- **Wybór zakresu z zeskanowanego PDF-a:** gdy skanujesz cały rozdział lub arkusz kart pracy w PDF, ale na lekcji przerabiacie tylko część, możesz wybrać konkretny plik z `Notability/Niemiecki`, rozpoznać jego sekcje/strony przez AI (lub wpisać zakres stron/zadań ręcznie) i wygenerować powtórkę wyłącznie z wybranego fragmentu.
 - **Wymowa `de-DE` na 1 klik:** wbudowany lektor (Web Speech API) odczytujący słówko lub całe zdanie przykładowe.
-- **Standard DSD B2:**
+- **Kompletne fiszki z lekcji niemieckiego:**
   - rzeczowniki zawsze z rodzajnikiem (`der/die/das`) i liczbą mnogą,
   - czasowniki z formami podstawowymi i rekcją (np. `sich interessieren für (+ Akk.)`),
   - naturalne zdania przykładowe DE + PL oraz krótkie fiszki gramatyczne, jeśli gramatyka pojawiła się w notatkach.
@@ -36,11 +37,11 @@ flowchart LR
   - ~70% materiału z najnowszej lekcji (`isNew: true`),
   - ~30% powtórek z algorytmu **Spaced Repetition** (pudełka 1–5: interwały 1, 3, 7, 14, 30 dni),
   - w dni bez nowych notatek automatyczny tryb `review_only`, który podtrzymuje codzienną serię (streak 7/7).
-- **Tryb Quiz (Kontekst):** 4 duże kafelki z dystraktorami (uzupełnianie luki w zdaniu B2) — zero pisania spoconymi dłońmi.
+- **Tryb Quiz (Kontekst):** 4 duże kafelki z dystraktorami (uzupełnianie luki w zdaniu) — zero pisania na klawiaturze.
 - **5-minutowe podsumowanie & eksport do Quizleta:**
   - szybka mini-powtórka słówek oznaczonych jako trudne („Powtórz” lub błędne w Quizie),
   - 1-klik **„Kopiuj do Quizleta”** (czysty format TSV `Term\tDefinition`, deduplikowany, z podaną dokładną liczbą fiszek).
-- **Awaryjne zdjęcie zeszytu w PWA + Tryb Demo:** możesz wysłać zdjęcie zeszytu bezpośrednio z zakładki *Ustawienia* (z automatyczną kompresją na urządzeniu), a przed podpięciem backendu przetestować aplikację na wbudowanym zestawie Demo DSD B2.
+- **Awaryjne zdjęcie zeszytu w PWA + Tryb Demo:** możesz wysłać zdjęcie zeszytu bezpośrednio z zakładki *Sync* (z automatyczną kompresją na urządzeniu), a przed podpięciem backendu przetestować aplikację na wbudowanym zestawie Demo.
 
 ---
 

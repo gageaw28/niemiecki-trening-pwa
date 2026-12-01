@@ -1,6 +1,6 @@
 /* ==========================================================================
-   Niemiecki DSD B2 — Mobile PWA Stylesheet
-   Dark-first (Hevy-inspired), WCAG AA contrast, iPhone 16 Pro Max & iPad Air M3
+   Nauka Niemieckiego — Mobile PWA Stylesheet
+   Dark-first, WCAG AA contrast, iPhone & iPad friendly
    ========================================================================== */
 
 :root {
@@ -1496,3 +1496,171 @@ textarea:focus-visible,
   border-color: var(--danger);
   color: #FFFFFF;
 }
+
+/* ==========================================================================
+   Header Controls & Scanned PDF Scope Picker
+   ========================================================================== */
+
+.header-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.pill-toggle-accent {
+  background: var(--primary-soft);
+  border-color: rgba(59, 130, 246, 0.45);
+  color: var(--primary-text);
+}
+
+.drive-file-item {
+  width: 100%;
+  text-align: left;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-elevated);
+  border: 1px solid var(--border);
+  color: var(--text);
+  transition: border-color 0.15s ease, transform 0.1s ease;
+}
+
+.drive-file-item:hover:not(:disabled) {
+  border-color: var(--primary);
+}
+
+.drive-file-item:active:not(:disabled) {
+  transform: scale(0.99);
+}
+
+.drive-file-item.is-too-large {
+  opacity: 0.65;
+}
+
+.drive-file-badge {
+  flex-shrink: 0;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: var(--primary-soft);
+  color: var(--primary-text);
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+.drive-file-badge.is-warn {
+  background: var(--warning-bg);
+  color: var(--warning-text);
+}
+
+.scope-sections-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.scope-sections-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.scope-sections-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 240px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.scope-section-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-elevated);
+  border: 1px solid var(--border);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.scope-section-item:has(input:checked) {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+}
+
+.scope-section-item input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  margin-top: 2px;
+  accent-color: var(--primary);
+  flex-shrink: 0;
+}
+
+.scope-section-body {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.scope-section-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.scope-section-title {
+  font-size: 0.9rem;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.scope-section-pages {
+  font-size: 0.74rem;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--primary-text);
+  flex-shrink: 0;
+}
+
+.scope-section-desc {
+  font-size: 0.8rem;
+  color: var(--text-muted);
+  line-height: 1.35;
+}
+
+.checkbox-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-elevated);
+  border: 1px solid var(--border);
+  font-size: 0.84rem;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.checkbox-row input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  margin-top: 2px;
+  accent-color: var(--primary);
+  flex-shrink: 0;
+}
+

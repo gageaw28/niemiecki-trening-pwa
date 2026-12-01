@@ -1,22 +1,22 @@
 /**
- * Niemiecki DSD B2 x Trening PWA — Google Apps Script Backend
+ * Nauka Niemieckiego — Google Apps Script Backend
  *
  * Bound to a Google Spreadsheet. Scans Google Drive folders:
- *   Niemiecki DSD/
- *     ├── Notability/  (PDF notes)
- *     └── Zeszyt/      (photos JPG/PNG/HEIC/WEBP or PDF)
+ *   Notability/Niemiecki/  (PDF notes & scanned worksheets from Notability)
+ *   Nauka Niemieckiego/Zeszyt/ (photos JPG/PNG/HEIC/WEBP or PDF)
  *
- * Extracts DSD B2 vocabulary & grammar flashcards via Gemini API, stores
- * deduplicated items with Leitner/SM-2 Spaced Repetition in Google Sheets,
- * runs an automatic Europe/Warsaw daily schedule, and exposes a CORS-safe
- * Web App JSON API for the GitHub Pages PWA.
+ * Extracts German vocabulary & grammar flashcards via Gemini API (full file or
+ * user-selected pages/sections of scanned PDFs), stores deduplicated items with
+ * Leitner/SM-2 Spaced Repetition in Google Sheets, runs an automatic
+ * Europe/Warsaw daily schedule, and exposes a CORS-safe Web App JSON API for
+ * the GitHub Pages PWA.
  */
 
 /* ============================================================================
  * CONSTANTS & CONFIGURATION
  * ========================================================================== */
 
-const APP_VERSION = '1.1.0';
+const APP_VERSION = '1.2.0';
 const TIMEZONE = 'Europe/Warsaw';
 const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
 
@@ -25,8 +25,10 @@ const NEW_CARD_RATIO = 0.7;
 const MAX_INLINE_BYTES = 15 * 1024 * 1024; // 15 MB raw -> ~20 MB base64 (safe for GAS + Gemini inlineData)
 const MAX_LOG_ROWS = 500;
 
-const ROOT_FOLDER_NAME = 'Niemiecki DSD';
-const NOTABILITY_FOLDER_NAME = 'Notability';
+const ROOT_FOLDER_NAME = 'Nauka Niemieckiego';
+const LEGACY_ROOT_FOLDER_NAME = 'Niemiecki DSD';
+const NOTABILITY_ROOT_FOLDER_NAME = 'Notability';
+const NOTABILITY_FOLDER_NAME = 'Niemiecki';
 const ZESZYT_FOLDER_NAME = 'Zeszyt';
 
 const SHEETS = {
@@ -149,8 +151,9 @@ const SHEET_HEADERS = {
 function onOpen() {
   try {
     SpreadsheetApp.getUi()
-      .createMenu('🇩🇪 Niemiecki DSD')
+      .createMenu('🇩🇪 Nauka Niemieckiego')
       .addItem('Uruchom konfigurację początkową', 'menuSetupProject')
+      .addItem('Połącz folder Notability/Niemiecki', 'menuRelinkNotabilityFolder')
       .addItem('Zsynchronizuj teraz', 'menuSyncNow')
       .addItem('Zainstaluj harmonogram (pon-nd)', 'menuInstallSchedule')
       .addSeparator()
@@ -161,13 +164,31 @@ function onOpen() {
   }
 }
 
+function menuRelinkNotabilityFolder() {
+  try {
+    const props = PropertiesService.getScriptProperties();
+    props.deleteProperty(PROPS.NOTABILITY_FOLDER_ID);
+    const folders = ensureDriveFolders();
+    const msg = [
+      'Zaktualizowano folder źródłowy Notability!',
+      '',
+      '• Nazwa folderu: ' + folders.notability.getName(),
+      '• Link: ' + folders.notability.getUrl(),
+      '• Folder Zeszyt: ' + folders.zeszyt.getUrl()
+    ].join('\n');
+    showUiAlert('Folder Notability/Niemiecki', msg);
+  } catch (err) {
+    showUiAlert('Błąd łączenia folderu', err.message);
+  }
+}
+
 function menuSetupProject() {
   const result = setupProject();
   const msg = [
     'Konfiguracja zakończona pomyślnie!',
     '',
     '• Folder główny Drive: ' + result.rootFolderUrl,
-    '• Folder Notability: ' + result.notabilityFolderUrl,
+    '• Folder Notability/Niemiecki: ' + result.notabilityFolderUrl,
     '• Folder Zeszyt: ' + result.zeszytFolderUrl,
     '• Twój SECRET_PIN: ' + result.secretPin,
     '• Klucz GEMINI_API_KEY: ' + (result.hasGeminiKey ? 'USTAWIONY' : 'BRAK — dodaj w Ustawienia projektu → Właściwości skryptu (Script Properties)'),
@@ -228,13 +249,15 @@ function menuCheckStatus() {
   const triggers = ScriptApp.getProjectTriggers().filter(function (t) {
     return t.getHandlerFunction() === 'checkScheduleAndSync';
   });
+  const folderInfo = getNotabilityFolderInfo();
 
   const msg = [
-    'Status systemu Niemiecki DSD B2 (v' + APP_VERSION + ')',
+    'Status systemu Nauka Niemieckiego (v' + APP_VERSION + ')',
     '',
     '• GEMINI_API_KEY: ' + (hasKey ? 'OK' : 'BRAK'),
     '• Model Gemini: ' + model,
     '• SECRET_PIN: ' + pin,
+    '• Folder Notability: ' + (folderInfo.name || '(brak)'),
     '• Foldery Drive gotowe: ' + (areFoldersReady() ? 'TAK' : 'NIE'),
     '• Harmonogram aktywny: ' + (triggers.length > 0 ? 'TAK (' + triggers.length + ')' : 'NIE'),
     '• Ostatni auto-sync (data): ' + lastAuto,
@@ -262,7 +285,7 @@ function setupProject() {
   ensureSheetWithHeaders(ss, SHEETS.CONFIG, SHEET_HEADERS.Config, '#7c3aed');
   ensureSheetWithHeaders(ss, SHEETS.LOGS, SHEET_HEADERS.Logs, '#334155');
 
-  // Ensure Drive folder structure: Niemiecki DSD -> Notability, Zeszyt
+  // Ensure Drive folder structure: Notability/Niemiecki + Nauka Niemieckiego/Zeszyt
   const folders = ensureDriveFolders();
 
   // Ensure SECRET_PIN exists
@@ -277,8 +300,8 @@ function setupProject() {
   }
 
   // Populate initial Config rows
-  setConfigValue('rootFolderUrl', folders.root.getUrl(), 'Link do folderu głównego Niemiecki DSD');
-  setConfigValue('notabilityFolderUrl', folders.notability.getUrl(), 'Folder na PDF-y z Notability');
+  setConfigValue('rootFolderUrl', folders.root.getUrl(), 'Link do folderu głównego Nauka Niemieckiego');
+  setConfigValue('notabilityFolderUrl', folders.notability.getUrl(), 'Folder na PDF-y z Notability/Niemiecki');
   setConfigValue('zeszytFolderUrl', folders.zeszyt.getUrl(), 'Folder na zdjęcia z zeszytu');
   setConfigValue('scheduleSummary', 'Pon 13:35 | Wt/Śr/Pt 15:40 | Czw 16:30 | Sob/Nd 09:00', 'Harmonogram Europe/Warsaw');
   if (!getConfigValue('streakDays')) {
@@ -420,12 +443,15 @@ function doGet(e) {
 
     if (action === 'health') {
       const props = PropertiesService.getScriptProperties();
+      const folderInfo = getNotabilityFolderInfo();
       return jsonResponse({
         ok: true,
         version: APP_VERSION,
         timezone: TIMEZONE,
         hasGeminiKey: Boolean((props.getProperty(PROPS.GEMINI_API_KEY) || '').trim()),
-        foldersReady: areFoldersReady()
+        foldersReady: areFoldersReady(),
+        notabilityFolderName: folderInfo.name,
+        notabilityFolderUrl: folderInfo.url
       });
     }
 
@@ -448,6 +474,10 @@ function doGet(e) {
       });
     }
 
+    if (action === 'listDriveFiles') {
+      return handleListDriveFiles();
+    }
+
     return jsonResponse({
       ok: false,
       error: 'Nieznana akcja GET: ' + (action || '(brak)'),
@@ -466,7 +496,7 @@ function doGet(e) {
 /**
  * Handles CORS-safe POST requests (Content-Type: text/plain;charset=utf-8):
  *   Body JSON: { "action": "...", "pin": "...", "payload": { ... } }
- *   Actions: submitReview, triggerSync, uploadPhoto
+ *   Actions: submitReview, triggerSync, uploadPhoto, updateCard, deleteCard, inspectFile, generateFromFile
  */
 function doPost(e) {
   try {
@@ -517,6 +547,14 @@ function doPost(e) {
 
     if (action === 'deleteCard') {
       return handleDeleteCard(payload);
+    }
+
+    if (action === 'inspectFile') {
+      return handleInspectFile(payload);
+    }
+
+    if (action === 'generateFromFile') {
+      return handleGenerateFromFile(payload);
     }
 
     return jsonResponse({
@@ -840,13 +878,315 @@ function handleDeleteCard(payload) {
   }
 }
 
+/**
+ * Lists available PDF & image files from Notability/Niemiecki and Zeszyt folders
+ * so the user can pick a specific file (and pages/sections inside a scanned PDF).
+ */
+function handleListDriveFiles() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  ensureAllSheetsExist(ss);
+
+  const folders = ensureDriveFolders();
+  const processedMap = loadProcessedFilesMap(ss);
+  const files = [];
+
+  const targets = [
+    { folder: folders.notability, folderName: NOTABILITY_ROOT_FOLDER_NAME + '/' + folders.notability.getName() },
+    { folder: folders.zeszyt, folderName: ZESZYT_FOLDER_NAME }
+  ];
+
+  for (let i = 0; i < targets.length; i++) {
+    const target = targets[i];
+    const iter = target.folder.getFiles();
+    while (iter.hasNext()) {
+      const file = iter.next();
+      if (file.isTrashed()) continue;
+
+      const fileName = file.getName();
+      const mimeType = normalizeMimeType(file.getMimeType(), fileName);
+      if (!SUPPORTED_MIME_TYPES[mimeType]) continue;
+
+      const fileId = file.getId();
+      const sizeBytes = file.getSize();
+      const lastUpdated = file.getLastUpdated();
+      const lastUpdatedMs = lastUpdated ? lastUpdated.getTime() : 0;
+      const pf = processedMap[fileId] || null;
+
+      files.push({
+        fileId: fileId,
+        fileName: fileName,
+        folder: target.folderName,
+        mimeType: mimeType,
+        isPdf: mimeType === 'application/pdf',
+        sizeBytes: sizeBytes,
+        tooLarge: sizeBytes > MAX_INLINE_BYTES,
+        lastUpdatedMs: lastUpdatedMs,
+        lastUpdated: lastUpdated ? Utilities.formatDate(lastUpdated, TIMEZONE, "yyyy-MM-dd'T'HH:mm:ssZ").replace(/([+-]\d{2})(\d{2})$/, '$1:$2') : '',
+        fileUrl: buildDriveFileUrl(fileId),
+        processed: Boolean(pf && pf.status === 'OK'),
+        lastProcessedAt: pf ? pf.processedAt : '',
+        cardsExtracted: pf ? pf.cardsExtracted : 0,
+        lastLessonTitle: pf ? pf.lessonTitle : '',
+        lastStatus: pf ? pf.status : ''
+      });
+    }
+  }
+
+  files.sort(function (a, b) {
+    return b.lastUpdatedMs - a.lastUpdatedMs;
+  });
+
+  return jsonResponse({
+    ok: true,
+    notabilityFolderName: folders.notability.getName(),
+    notabilityFolderUrl: folders.notability.getUrl(),
+    files: files.slice(0, 40)
+  });
+}
+
+/**
+ * Inspects a Drive PDF/image via Gemini to list its sections/pages/exercises
+ * so the user can choose which part of a scanned PDF they covered in class.
+ */
+function handleInspectFile(payload) {
+  const fileId = String((payload && payload.fileId) || '').trim();
+  if (!fileId) {
+    return jsonResponse({
+      ok: false,
+      error: 'Brak identyfikatora pliku (fileId).',
+      code: 'ERROR'
+    });
+  }
+
+  const props = PropertiesService.getScriptProperties();
+  const apiKey = (props.getProperty(PROPS.GEMINI_API_KEY) || '').trim();
+  if (!apiKey) {
+    return jsonResponse({
+      ok: false,
+      error: 'Brak klucza GEMINI_API_KEY w Script Properties.',
+      code: 'NO_KEY'
+    });
+  }
+
+  let file;
+  try {
+    file = DriveApp.getFileById(fileId);
+    if (!file || file.isTrashed()) {
+      throw new Error('Plik nie istnieje lub został usunięty.');
+    }
+  } catch (e) {
+    return jsonResponse({
+      ok: false,
+      error: 'Nie można otworzyć pliku na Google Drive: ' + e.message,
+      code: 'ERROR'
+    });
+  }
+
+  const fileName = file.getName();
+  const mimeType = normalizeMimeType(file.getMimeType(), fileName);
+  if (!SUPPORTED_MIME_TYPES[mimeType]) {
+    return jsonResponse({
+      ok: false,
+      error: 'Nieobsługiwany typ pliku: ' + mimeType,
+      code: 'ERROR'
+    });
+  }
+
+  const bytes = file.getBlob().getBytes();
+  if (bytes.length === 0) {
+    return jsonResponse({
+      ok: false,
+      error: 'Plik jest pusty (0 bajtów).',
+      code: 'ERROR'
+    });
+  }
+  if (bytes.length > MAX_INLINE_BYTES) {
+    return jsonResponse({
+      ok: false,
+      error: 'Plik ma ' + Math.round(bytes.length / 1024 / 1024) + ' MB i przekracza limit 15 MB. Podziel lub skompresuj PDF.',
+      code: 'ERROR'
+    });
+  }
+
+  const inspection = inspectFileWithGemini(bytes, mimeType, fileName, apiKey);
+  logEvent('INFO', 'inspectFile', 'Rozpoznano strukturę pliku: ' + fileName, {
+    fileId: fileId,
+    sectionsCount: inspection.sections.length
+  });
+
+  return jsonResponse({
+    ok: true,
+    file: {
+      fileId: fileId,
+      fileName: fileName,
+      mimeType: mimeType,
+      sizeBytes: bytes.length,
+      fileUrl: buildDriveFileUrl(fileId)
+    },
+    inspection: inspection
+  });
+}
+
+/**
+ * Generates flashcards strictly from a chosen file and optional user-selected
+ * sections/pages/exercises, then builds today's session.
+ */
+function handleGenerateFromFile(payload) {
+  const fileId = String((payload && payload.fileId) || '').trim();
+  if (!fileId) {
+    return jsonResponse({
+      ok: false,
+      error: 'Brak identyfikatora pliku (fileId).',
+      code: 'ERROR'
+    });
+  }
+
+  const props = PropertiesService.getScriptProperties();
+  const apiKey = (props.getProperty(PROPS.GEMINI_API_KEY) || '').trim();
+  if (!apiKey) {
+    return jsonResponse({
+      ok: false,
+      error: 'Brak klucza GEMINI_API_KEY w Script Properties.',
+      code: 'NO_KEY'
+    });
+  }
+
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(30000)) {
+    return jsonResponse({
+      ok: false,
+      error: 'Trwa inna synchronizacja. Spróbuj ponownie za chwilę.',
+      code: 'ERROR'
+    });
+  }
+
+  try {
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    ensureAllSheetsExist(ss);
+
+    const file = DriveApp.getFileById(fileId);
+    if (!file || file.isTrashed()) {
+      return jsonResponse({
+        ok: false,
+        error: 'Plik nie istnieje lub został usunięty z Google Drive.',
+        code: 'ERROR'
+      });
+    }
+
+    const fileName = file.getName();
+    const mimeType = normalizeMimeType(file.getMimeType(), fileName);
+    if (!SUPPORTED_MIME_TYPES[mimeType]) {
+      return jsonResponse({
+        ok: false,
+        error: 'Nieobsługiwany format pliku: ' + mimeType,
+        code: 'ERROR'
+      });
+    }
+
+    const bytes = file.getBlob().getBytes();
+    if (bytes.length === 0) {
+      return jsonResponse({
+        ok: false,
+        error: 'Plik jest pusty (0 bajtów).',
+        code: 'ERROR'
+      });
+    }
+    if (bytes.length > MAX_INLINE_BYTES) {
+      return jsonResponse({
+        ok: false,
+        error: 'Plik przekracza limit 15 MB (' + Math.round(bytes.length / 1024 / 1024) + ' MB).',
+        code: 'ERROR'
+      });
+    }
+
+    const selectedSections = Array.isArray(payload.selectedSections)
+      ? payload.selectedSections.map(function (s) { return String(s || '').trim(); }).filter(Boolean)
+      : [];
+    const customScope = String(payload.customScope || '').trim();
+    const includeReview = payload.includeReview !== false;
+
+    const scopeParts = [];
+    if (selectedSections.length > 0) {
+      scopeParts.push('Wybrane sekcje: ' + selectedSections.join('; '));
+    }
+    if (customScope) {
+      scopeParts.push('Dodatkowy zakres ucznia: ' + customScope);
+    }
+    const scopeInstruction = scopeParts.join(' | ');
+    const shortScopeLabel = customScope
+      ? customScope
+      : (selectedSections.length > 0 ? selectedSections.slice(0, 2).join(', ') : '');
+
+    const todayStr = formatDateWarsaw(new Date());
+    const folderLabel = NOTABILITY_FOLDER_NAME;
+    const extraction = extractCardsWithGemini(bytes, mimeType, fileName, folderLabel, apiKey, scopeInstruction);
+    const extractedTitle = extraction.lessonTitle || stripExtension(fileName);
+    const titleWithScope = shortScopeLabel && extractedTitle.toLowerCase().indexOf(shortScopeLabel.toLowerCase()) === -1
+      ? (extractedTitle + ' — ' + shortScopeLabel)
+      : extractedTitle;
+
+    const vocabStore = loadVocabularyStore(ss);
+    const sourceLesson = todayStr + ' ' + folderLabel + ': ' + titleWithScope;
+    const mergedIds = mergeExtractedCards(vocabStore, extraction.cards, sourceLesson, todayStr, fileId);
+    saveVocabularyStore(ss, vocabStore);
+
+    const processedMap = loadProcessedFilesMap(ss);
+    recordProcessedFile(ss, processedMap, {
+      fileId: fileId,
+      fileName: fileName,
+      folder: folderLabel,
+      mimeType: mimeType,
+      lastUpdatedMs: file.getLastUpdated().getTime(),
+      processedAt: getNowIsoWarsaw(),
+      lessonTitle: titleWithScope,
+      cardsExtracted: extraction.cards.length,
+      status: 'OK',
+      notes: (shortScopeLabel ? ('Zakres: ' + shortScopeLabel + ' • ') : '') + 'Zapisano ' + mergedIds.length + ' fiszek.'
+    });
+
+    setConfigValue('lastLessonTitle', titleWithScope, 'Ostatni przeanalizowany temat lekcji');
+    const session = buildAndSaveDailySession(ss, mergedIds, titleWithScope, todayStr, {
+      onlyNew: !includeReview
+    });
+
+    const syncTimestamp = getNowIsoWarsaw();
+    props.setProperty(PROPS.LAST_SYNC_AT, syncTimestamp);
+    setConfigValue('lastSyncAt', syncTimestamp, 'Czas ostatniej synchronizacji');
+
+    logEvent('INFO', 'generateFromFile', 'Wygenerowano powtórkę z wybranego zakresu pliku: ' + fileName, {
+      fileId: fileId,
+      scope: scopeInstruction || '(cały plik)',
+      includeReview: includeReview,
+      cardsExtracted: extraction.cards.length,
+      sessionTotal: session.cards.length
+    });
+
+    return jsonResponse({
+      ok: true,
+      extractedCount: extraction.cards.length,
+      scopeLabel: shortScopeLabel || 'cały plik',
+      session: session,
+      stats: getStats(),
+      recentFiles: loadRecentSources(ss, 15)
+    });
+  } catch (err) {
+    return jsonResponse({
+      ok: false,
+      error: err.message,
+      code: (err.message && err.message.indexOf('GEMINI_API_KEY') !== -1) ? 'NO_KEY' : 'ERROR'
+    });
+  } finally {
+    lock.releaseLock();
+  }
+}
+
 /* ============================================================================
  * CORE SYNC PIPELINE (DRIVE -> GEMINI -> VOCABULARY -> DAILY SESSION)
  * ========================================================================== */
 
 /**
- * Scans Notability & Zeszyt folders for new or modified files, extracts DSD B2
- * flashcards using Gemini, deduplicates into Vocabulary, and builds DailySession.
+ * Scans Notability/Niemiecki & Zeszyt folders for new or modified files, extracts
+ * German flashcards using Gemini, deduplicates into Vocabulary, and builds DailySession.
  *
  * @param {boolean} force - If true, re-processes recent files from today or forces rebuild.
  * @returns {{ session: Object, stats: Object }}
@@ -981,7 +1321,7 @@ function syncDailyLesson(force) {
     combinedTitle = lessonTitles.slice(0, 2).join(' & ') + (folderTags ? ' (' + folderTags + ')' : '');
     setConfigValue('lastLessonTitle', combinedTitle, 'Ostatni przeanalizowany temat lekcji');
   } else {
-    combinedTitle = getConfigValue('lastLessonTitle') || 'Powtórka DSD B2';
+    combinedTitle = getConfigValue('lastLessonTitle') || 'Powtórka niemieckiego';
   }
 
   const session = buildAndSaveDailySession(ss, newLessonCardIds, combinedTitle, todayStr);
@@ -1005,7 +1345,7 @@ function syncDailyLesson(force) {
 }
 
 /**
- * Collects new or modified files from Notability and Zeszyt Drive folders.
+ * Collects new or modified files from Notability/Niemiecki and Zeszyt Drive folders.
  */
 function collectFilesToProcess(folders, processedMap, force) {
   const result = [];
@@ -1056,36 +1396,49 @@ function collectFilesToProcess(folders, processedMap, force) {
 }
 
 /* ============================================================================
- * GEMINI API EXTRACTION (DSD B2 GERMAN)
+ * GEMINI API EXTRACTION & PDF STRUCTURE INSPECTION (GERMAN LESSONS)
  * ========================================================================== */
 
 /**
- * Sends a PDF or image to Gemini API and returns structured DSD B2 cards.
+ * Sends a PDF or image to Gemini API and returns structured German lesson cards.
+ * Optional scopeInstruction restricts extraction to user-selected pages/sections.
  */
-function extractCardsWithGemini(bytes, mimeType, fileName, folderName, apiKey) {
+function extractCardsWithGemini(bytes, mimeType, fileName, folderName, apiKey, scopeInstruction) {
   const props = PropertiesService.getScriptProperties();
   const model = (props.getProperty(PROPS.GEMINI_MODEL) || DEFAULT_GEMINI_MODEL).trim();
   const url = 'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent';
 
-  const prompt = [
-    'Jesteś ekspertem języka niemieckiego przygotowującym polskiego licealistę do egzaminu DSD II (poziom B2).',
+  const promptLines = [
+    'Jesteś ekspertem języka niemieckiego pomagającym polskiemu uczniowi w powtórce materiału z lekcji niemieckiego.',
     'Przeanalizuj załączone notatki z lekcji (plik: "' + fileName + '", źródło: ' + folderName + ').',
-    'Mogą to być notatki z Notability (PDF) lub odręczne zdjęcia z zeszytu.',
-    '',
-    'Twoje zadanie: wyodrębnij najważniejsze słownictwo, zwroty, czasowniki z rekcją oraz kluczowe reguły gramatyczne na poziomie B2.',
-    '',
-    'ŚCISŁE ZASADY:',
-    '1. Rzeczowniki (partOfSpeech: "noun"): pole "term" MUSI ZAWSZE zawierać rodzajnik określony (np. "die Entwicklung", "der Einfluss", "das Vorurteil"). Wypełnij też "article" ("der"/"die"/"das"/"die (Pl.)") oraz "plural" (np. "die Entwicklungen").',
-    '2. Czasowniki (partOfSpeech: "verb"): jeśli czasownik ma rekcję lub jest zwrotny, uwzględnij to w "term" (np. "sich interessieren für (+ Akk.)"). W polu "verbForms" podaj 3 formy podstawowe i rekcję (np. "entscheiden, entschied, hat entschieden; sich entscheiden für (+ Akk.)").',
-    '3. Przymiotniki ("adj") i zwroty/kolokacje ("phrase"): podaj naturalne brzmienie B2.',
-    '4. Jeśli w notatkach są reguły gramatyczne (np. Konjunktiv II, Passiv, spójniki dwuczłonowe, rekcja, szyk zdania), utwórz z nich krótkie fiszki gramatyczne (cardType: "grammar", partOfSpeech: "grammar") z jasnym wyjaśnieniem po polsku w "grammarNote".',
-    '5. Każda fiszka MUSI mieć:',
-    '   - dokładne polskie tłumaczenie ("translationPl"),',
-    '   - naturalne niemieckie zdanie przykładowe na poziomie B2 ("exampleDe") i jego polskie tłumaczenie ("examplePl"),',
-    '   - quiz lukowy 4-opcjowy: "quizSentence" ze spacją i trzema podkreślnikami "___" w miejscu brakującego słowa/formy, dokładną poprawną odpowiedź "quizAnswer", oraz dokładnie 3 wiarygodne, gramatycznie pasujące dystraktory B2 w "quizDistractors" (różne od quizAnswer).',
-    '6. Wybierz 8–22 najbardziej wartościowych fiszek (pomijaj oczywiste podstawy A1, chyba że występują w nowym zwrocie B2).',
-    '7. Pole "lessonTitle" powinno być krótkim, zwięzłym tytułem tematu lekcji (np. "Medien & Technik", "Umweltschutz & Konsum").'
-  ].join('\n');
+    'Mogą to być notatki z Notability (PDF), zeskanowane karty pracy / podręcznik (PDF) lub odręczne zdjęcia z zeszytu.'
+  ];
+
+  if (scopeInstruction && String(scopeInstruction).trim()) {
+    promptLines.push('');
+    promptLines.push('WAŻNE — WYBRANY ZAKRES MATERIAŁU:');
+    promptLines.push('Plik może zawierać cały zeskanowany rozdział lub wiele stron, ale uczeń chce powtórkę WYŁĄCZNIE z następującej części:');
+    promptLines.push('"' + String(scopeInstruction).trim() + '"');
+    promptLines.push('Wyodrębnij fiszki TYLKO z tej wybranej części i zignoruj pozostałe strony/zadania w pliku.');
+    promptLines.push('W polu "lessonTitle" krótko uwzględnij temat tej wybranej części.');
+  }
+
+  promptLines.push('');
+  promptLines.push('Twoje zadanie: wyodrębnij najważniejsze słownictwo, zwroty, czasowniki z rekcją oraz kluczowe reguły gramatyczne z materiału.');
+  promptLines.push('');
+  promptLines.push('ŚCISŁE ZASADY:');
+  promptLines.push('1. Rzeczowniki (partOfSpeech: "noun"): pole "term" MUSI ZAWSZE zawierać rodzajnik określony (np. "die Entwicklung", "der Einfluss", "das Vorurteil"). Wypełnij też "article" ("der"/"die"/"das"/"die (Pl.)") oraz "plural" (np. "die Entwicklungen").');
+  promptLines.push('2. Czasowniki (partOfSpeech: "verb"): jeśli czasownik ma rekcję lub jest zwrotny, uwzględnij to w "term" (np. "sich interessieren für (+ Akk.)"). W polu "verbForms" podaj 3 formy podstawowe i rekcję (np. "entscheiden, entschied, hat entschieden; sich entscheiden für (+ Akk.)").');
+  promptLines.push('3. Przymiotniki ("adj") i zwroty/kolokacje ("phrase"): podaj naturalne, poprawne brzmienie niemieckie.');
+  promptLines.push('4. Jeśli w notatkach są reguły gramatyczne (np. Konjunktiv II, Passiv, spójniki dwuczłonowe, rekcja, szyk zdania), utwórz z nich krótkie fiszki gramatyczne (cardType: "grammar", partOfSpeech: "grammar") z jasnym wyjaśnieniem po polsku w "grammarNote".');
+  promptLines.push('5. Każda fiszka MUSI mieć:');
+  promptLines.push('   - dokładne polskie tłumaczenie ("translationPl"),');
+  promptLines.push('   - naturalne niemieckie zdanie przykładowe dopasowane do poziomu notatek ("exampleDe") i jego polskie tłumaczenie ("examplePl"),');
+  promptLines.push('   - quiz lukowy 4-opcjowy: "quizSentence" ze spacją i trzema podkreślnikami "___" w miejscu brakującego słowa/formy, dokładną poprawną odpowiedź "quizAnswer", oraz dokładnie 3 wiarygodne, gramatycznie pasujące dystraktory w "quizDistractors" (różne od quizAnswer).');
+  promptLines.push('6. Wybierz 8–22 najbardziej wartościowych fiszek (pomijaj oczywiste podstawy A1, chyba że występują w nowym zwrocie lub ćwiczeniu).');
+  promptLines.push('7. Pole "lessonTitle" powinno być krótkim, zwięzłym tytułem tematu lekcji (np. "Medien & Technik", "Umweltschutz & Konsum").');
+
+  const prompt = promptLines.join('\n');
 
   const responseSchema = {
     type: 'OBJECT',
@@ -1198,6 +1551,120 @@ function extractCardsWithGemini(bytes, mimeType, fileName, folderName, apiKey) {
   return {
     lessonTitle: String(extracted.lessonTitle || '').trim(),
     cards: sanitizedCards
+  };
+}
+
+/**
+ * Inspects a PDF or image via Gemini API and returns a lightweight list of
+ * sections/pages/exercises so the user can choose which part to study.
+ */
+function inspectFileWithGemini(bytes, mimeType, fileName, apiKey) {
+  const props = PropertiesService.getScriptProperties();
+  const model = (props.getProperty(PROPS.GEMINI_MODEL) || DEFAULT_GEMINI_MODEL).trim();
+  const url = 'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent';
+
+  const prompt = [
+    'Przejrzyj załączony plik z materiałami do nauki języka niemieckiego (plik: "' + fileName + '").',
+    'To często zeskanowany cały rozdział, zestaw kart pracy lub notatka PDF, z której uczeń przerabiał tylko fragment.',
+    '',
+    'Twoje zadanie: podziel zawartość pliku na logiczne, krótkie sekcje / strony / ćwiczenia (od 1 do maks. 15 sekcji),',
+    'aby uczeń mógł łatwo zaznaczyć, z których konkretnie części chce wygenerować powtórkę.',
+    '',
+    'Zasady:',
+    '- Podaj krótkie, konkretne tytuły po polsku (z niemieckimi tytułami tekstów/tematów, jeśli występują), np. "Tekst: Alles für die Umwelt", "Ćwiczenia 1–3 (Konjunktiv II)", "Słownictwo ze strony 4".',
+    '- W polu "pages" wpisz numer(y) stron, np. "str. 1", "str. 2-3" (lub "całość" dla pojedynczego zdjęcia).',
+    '- W polu "description" krótko opisz (1 zdanie), co jest w tej sekcji (jakie słownictwo, gramatyka lub zadania).',
+    '- W polu "summary" podaj 1-zdaniowe podsumowanie całego pliku po polsku.'
+  ].join('\n');
+
+  const responseSchema = {
+    type: 'OBJECT',
+    properties: {
+      summary: { type: 'STRING' },
+      pageCountEstimate: { type: 'INTEGER' },
+      sections: {
+        type: 'ARRAY',
+        items: {
+          type: 'OBJECT',
+          properties: {
+            id: { type: 'STRING' },
+            title: { type: 'STRING' },
+            pages: { type: 'STRING' },
+            description: { type: 'STRING' }
+          },
+          required: ['title', 'pages', 'description']
+        }
+      }
+    },
+    required: ['summary', 'sections']
+  };
+
+  const requestPayload = {
+    contents: [
+      {
+        role: 'user',
+        parts: [
+          { text: prompt },
+          {
+            inlineData: {
+              mimeType: mimeType,
+              data: Utilities.base64Encode(bytes)
+            }
+          }
+        ]
+      }
+    ],
+    generationConfig: {
+      temperature: 0.1,
+      responseMimeType: 'application/json',
+      responseSchema: responseSchema
+    }
+  };
+
+  const response = UrlFetchApp.fetch(url, {
+    method: 'post',
+    contentType: 'application/json',
+    headers: {
+      'x-goog-api-key': apiKey
+    },
+    payload: JSON.stringify(requestPayload),
+    muteHttpExceptions: true
+  });
+
+  const code = response.getResponseCode();
+  const bodyText = response.getContentText();
+  if (code < 200 || code >= 300) {
+    throw new Error('Gemini API zwróciło błąd HTTP ' + code + ': ' + bodyText.substring(0, 300));
+  }
+
+  const parsedResponse = JSON.parse(bodyText);
+  const candidate = parsedResponse && parsedResponse.candidates && parsedResponse.candidates[0];
+  const partText = candidate && candidate.content && candidate.content.parts && candidate.content.parts[0] && candidate.content.parts[0].text;
+
+  if (!partText) {
+    throw new Error('Gemini API nie zwróciło spisu sekcji dla pliku ' + fileName);
+  }
+
+  const cleanedJson = stripMarkdownCodeFences(partText);
+  const parsed = JSON.parse(cleanedJson);
+  const rawSections = Array.isArray(parsed.sections) ? parsed.sections : [];
+  const sections = [];
+
+  for (let i = 0; i < rawSections.length; i++) {
+    const s = rawSections[i];
+    if (!s || !s.title) continue;
+    sections.push({
+      id: String(s.id || ('sec_' + (i + 1))).trim(),
+      title: String(s.title || '').trim(),
+      pages: String(s.pages || '').trim(),
+      description: String(s.description || '').trim()
+    });
+  }
+
+  return {
+    summary: String(parsed.summary || '').trim(),
+    pageCountEstimate: clampInt(parsed.pageCountEstimate || sections.length || 1, 1, 500),
+    sections: sections
   };
 }
 
@@ -1564,7 +2031,9 @@ function toApiCard(v, isNew, processedLookup) {
 /**
  * Builds today's DailySession (~20 cards) and persists it to the DailySession tab.
  */
-function buildAndSaveDailySession(ss, newLessonCardIds, lessonTitle, todayStr) {
+function buildAndSaveDailySession(ss, newLessonCardIds, lessonTitle, todayStr, options) {
+  const opts = options || {};
+  const onlyNew = Boolean(opts.onlyNew);
   const vocabStore = loadVocabularyStore(ss);
   const allCards = vocabStore.rows;
   const generatedAt = getNowIsoWarsaw();
@@ -1599,34 +2068,41 @@ function buildAndSaveDailySession(ss, newLessonCardIds, lessonTitle, todayStr) {
 
   if (uniqueNewIds.length > 0) {
     mode = 'lesson_plus_review';
-    const targetNew = Math.min(uniqueNewIds.length, Math.round(DAILY_TARGET_CARDS * NEW_CARD_RATIO));
-    for (let i = 0; i < targetNew; i++) {
-      selectedNew.push(vocabStore.byId[uniqueNewIds[i]]);
-    }
+    if (onlyNew) {
+      const targetOnlyNew = Math.min(uniqueNewIds.length, Math.max(DAILY_TARGET_CARDS, 25));
+      for (let i = 0; i < targetOnlyNew; i++) {
+        selectedNew.push(vocabStore.byId[uniqueNewIds[i]]);
+      }
+    } else {
+      const targetNew = Math.min(uniqueNewIds.length, Math.round(DAILY_TARGET_CARDS * NEW_CARD_RATIO));
+      for (let i = 0; i < targetNew; i++) {
+        selectedNew.push(vocabStore.byId[uniqueNewIds[i]]);
+      }
 
-    const chosenSet = {};
-    for (let i = 0; i < selectedNew.length; i++) {
-      chosenSet[selectedNew[i].id] = true;
-    }
+      const chosenSet = {};
+      for (let i = 0; i < selectedNew.length; i++) {
+        chosenSet[selectedNew[i].id] = true;
+      }
 
-    // Fill remaining slots with highest-priority spaced repetition review cards
-    const reviewCandidates = allCards.filter(function (c) {
-      return !chosenSet[c.id];
-    });
-    sortReviewCandidates(reviewCandidates, todayStr, '');
+      // Fill remaining slots with highest-priority spaced repetition review cards
+      const reviewCandidates = allCards.filter(function (c) {
+        return !chosenSet[c.id];
+      });
+      sortReviewCandidates(reviewCandidates, todayStr, '');
 
-    const remainingSlots = Math.max(0, DAILY_TARGET_CARDS - selectedNew.length);
-    for (let i = 0; i < reviewCandidates.length && selectedReview.length < remainingSlots; i++) {
-      selectedReview.push(reviewCandidates[i]);
-      chosenSet[reviewCandidates[i].id] = true;
-    }
+      const remainingSlots = Math.max(0, DAILY_TARGET_CARDS - selectedNew.length);
+      for (let i = 0; i < reviewCandidates.length && selectedReview.length < remainingSlots; i++) {
+        selectedReview.push(reviewCandidates[i]);
+        chosenSet[reviewCandidates[i].id] = true;
+      }
 
-    // If review pool was smaller than remaining slots, top up with extra new cards from today's lesson
-    for (let i = targetNew; i < uniqueNewIds.length && (selectedNew.length + selectedReview.length) < DAILY_TARGET_CARDS; i++) {
-      const extraCard = vocabStore.byId[uniqueNewIds[i]];
-      if (extraCard && !chosenSet[extraCard.id]) {
-        selectedNew.push(extraCard);
-        chosenSet[extraCard.id] = true;
+      // If review pool was smaller than remaining slots, top up with extra new cards from today's lesson
+      for (let i = targetNew; i < uniqueNewIds.length && (selectedNew.length + selectedReview.length) < DAILY_TARGET_CARDS; i++) {
+        const extraCard = vocabStore.byId[uniqueNewIds[i]];
+        if (extraCard && !chosenSet[extraCard.id]) {
+          selectedNew.push(extraCard);
+          chosenSet[extraCard.id] = true;
+        }
       }
     }
   } else {
@@ -1655,7 +2131,7 @@ function buildAndSaveDailySession(ss, newLessonCardIds, lessonTitle, todayStr) {
     }
   }
 
-  const effectiveTitle = lessonTitle || (mode === 'review_only' ? 'Powtórka DSD B2' : 'Lekcja DSD B2');
+  const effectiveTitle = lessonTitle || (mode === 'review_only' ? 'Powtórka niemieckiego' : 'Lekcja niemieckiego');
 
   const sessionRows = orderedEntries.map(function (entry, idx) {
     return [
@@ -1742,7 +2218,7 @@ function getOrBuildTodaySession() {
   }
 
   // Fallback: build today's review_only session (or empty if no vocab yet)
-  const fallbackTitle = getConfigValue('lastLessonTitle') || 'Powtórka DSD B2';
+  const fallbackTitle = getConfigValue('lastLessonTitle') || 'Powtórka niemieckiego';
   return buildAndSaveDailySession(ss, [], fallbackTitle, todayStr);
 }
 
@@ -2026,18 +2502,49 @@ function recordProcessedFile(ss, processedMap, entry) {
 function ensureDriveFolders() {
   const props = PropertiesService.getScriptProperties();
 
-  const rootFolder = getOrCreateFolderByIdOrName(
-    props.getProperty(PROPS.ROOT_FOLDER_ID),
-    ROOT_FOLDER_NAME,
-    null
-  );
+  let rootFolder = null;
+  const savedRootId = props.getProperty(PROPS.ROOT_FOLDER_ID);
+  if (savedRootId) {
+    try {
+      const existingRoot = DriveApp.getFolderById(savedRootId);
+      if (existingRoot && !existingRoot.isTrashed()) {
+        rootFolder = existingRoot;
+      }
+    } catch (e) {
+      // Recreate or find below
+    }
+  }
+  if (!rootFolder) {
+    rootFolder = findExistingFolderByName(ROOT_FOLDER_NAME, null)
+      || findExistingFolderByName(LEGACY_ROOT_FOLDER_NAME, null)
+      || DriveApp.createFolder(ROOT_FOLDER_NAME);
+  }
   props.setProperty(PROPS.ROOT_FOLDER_ID, rootFolder.getId());
 
-  const notabilityFolder = getOrCreateFolderByIdOrName(
-    props.getProperty(PROPS.NOTABILITY_FOLDER_ID),
-    NOTABILITY_FOLDER_NAME,
-    rootFolder
-  );
+  // Resolve Notability/Niemiecki folder (auto-migrating away from any old DSD or empty Notability folder)
+  let notabilityFolder = null;
+  const savedNotabilityId = props.getProperty(PROPS.NOTABILITY_FOLDER_ID);
+  if (savedNotabilityId) {
+    try {
+      const existingN = DriveApp.getFolderById(savedNotabilityId);
+      if (existingN && !existingN.isTrashed()) {
+        const lowerName = String(existingN.getName() || '').trim().toLowerCase();
+        // Auto-migrate if previously pointed to "DSD" or old "Niemiecki DSD/Notability"
+        if (lowerName !== 'dsd' && lowerName !== 'notability') {
+          notabilityFolder = existingN;
+        }
+      }
+    } catch (e) {
+      // Re-resolve below
+    }
+  }
+
+  if (!notabilityFolder) {
+    notabilityFolder = findNotabilitySubjectFolder(NOTABILITY_FOLDER_NAME);
+  }
+  if (!notabilityFolder) {
+    notabilityFolder = getOrCreateFolderByIdOrName('', NOTABILITY_FOLDER_NAME, rootFolder);
+  }
   props.setProperty(PROPS.NOTABILITY_FOLDER_ID, notabilityFolder.getId());
 
   const zeszytFolder = getOrCreateFolderByIdOrName(
@@ -2054,6 +2561,57 @@ function ensureDriveFolders() {
   };
 }
 
+/**
+ * Searches Google Drive for Notability/<subjectName> (case-insensitive, e.g. Notability/Niemiecki).
+ */
+function findNotabilitySubjectFolder(subjectName) {
+  const targetLower = String(subjectName || 'niemiecki').trim().toLowerCase();
+  const notabilityIter = DriveApp.getFoldersByName(NOTABILITY_ROOT_FOLDER_NAME);
+
+  while (notabilityIter.hasNext()) {
+    const parent = notabilityIter.next();
+    if (parent.isTrashed()) continue;
+
+    const childIter = parent.getFolders();
+    while (childIter.hasNext()) {
+      const child = childIter.next();
+      if (child.isTrashed()) continue;
+      if (String(child.getName() || '').trim().toLowerCase() === targetLower) {
+        return child;
+      }
+    }
+  }
+
+  return null;
+}
+
+function findExistingFolderByName(folderName, parentFolder) {
+  const iter = parentFolder
+    ? parentFolder.getFoldersByName(folderName)
+    : DriveApp.getFoldersByName(folderName);
+
+  while (iter.hasNext()) {
+    const candidate = iter.next();
+    if (!candidate.isTrashed()) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+function getNotabilityFolderInfo() {
+  try {
+    const folders = ensureDriveFolders();
+    return {
+      id: folders.notability.getId(),
+      name: NOTABILITY_ROOT_FOLDER_NAME + '/' + folders.notability.getName(),
+      url: folders.notability.getUrl()
+    };
+  } catch (e) {
+    return { id: '', name: '', url: '' };
+  }
+}
+
 function getOrCreateFolderByIdOrName(folderId, folderName, parentFolder) {
   if (folderId) {
     try {
@@ -2066,16 +2624,8 @@ function getOrCreateFolderByIdOrName(folderId, folderName, parentFolder) {
     }
   }
 
-  const iter = parentFolder
-    ? parentFolder.getFoldersByName(folderName)
-    : DriveApp.getFoldersByName(folderName);
-
-  while (iter.hasNext()) {
-    const candidate = iter.next();
-    if (!candidate.isTrashed()) {
-      return candidate;
-    }
-  }
+  const found = findExistingFolderByName(folderName, parentFolder);
+  if (found) return found;
 
   return parentFolder
     ? parentFolder.createFolder(folderName)
@@ -2234,7 +2784,7 @@ function safeEquals(a, b) {
 
 function generateSecretPin() {
   const chars = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
-  let out = 'DSD-';
+  let out = 'DE-';
   for (let i = 0; i < 6; i++) {
     out += chars.charAt(Math.floor(Math.random() * chars.length));
   }

@@ -14,10 +14,10 @@
   <!-- Stacked flashcard silhouette -->
   <rect x="96" y="102" width="320" height="224" rx="32" fill="#1F2736" transform="rotate(-4 256 214)"/>
   <rect x="96" y="114" width="320" height="224" rx="32" fill="url(#accent)"/>
-  <!-- B2 Typography -->
-  <text x="256" y="256" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="136" font-weight="800" fill="#FFFFFF" letter-spacing="-4">B2</text>
-  <!-- Subtle DE pill & German tricolor bar -->
-  <text x="256" y="394" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="40" font-weight="700" fill="#94A3B8" letter-spacing="6">DSD • DE</text>
+  <!-- DE Typography -->
+  <text x="256" y="256" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="136" font-weight="800" fill="#FFFFFF" letter-spacing="-4">DE</text>
+  <!-- Subtle label & German tricolor bar -->
+  <text x="256" y="394" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="36" font-weight="700" fill="#94A3B8" letter-spacing="5">NIEMIECKI</text>
   <g transform="translate(156, 422)">
     <rect x="0" y="0" width="66" height="10" rx="5" fill="#475569"/>
     <rect x="67" y="0" width="66" height="10" rx="5" fill="#EF4444"/>

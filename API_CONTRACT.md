@@ -1,10 +1,8 @@
-# API Contract: Niemiecki DSD B2 × Trening PWA
-
-Project root: `C:\Users\natan\.gemini\antigravity\scratch\niemiecki-trening-pwa`
+# API Contract: Nauka Niemieckiego — Trening PWA
 
 ## Architecture Overview
 - **Frontend (`docs/`)**: Static PWA hosted on GitHub Pages (`/docs`). Talks to Google Apps Script Web App URL via HTTPS `fetch`.
-- **Backend (`backend/Code.gs`)**: Google Apps Script Web App bound to a Google Sheet, reading Google Drive folders (`Notability` and `Zeszyt`), calling Gemini API (`gemini-2.5-flash`), storing vocab & Spaced Repetition in Google Sheets, and running a precise `Europe/Warsaw` schedule trigger:
+- **Backend (`backend/Code.gs`)**: Google Apps Script Web App bound to a Google Sheet, reading Google Drive folders (`Notability/Niemiecki` and `Zeszyt`), calling Gemini API (`gemini-2.5-flash`), storing vocab & Spaced Repetition in Google Sheets, and running a precise `Europe/Warsaw` schedule trigger:
   - Monday: `13:35`
   - Tuesday: `15:40`
   - Wednesday: `15:40`
@@ -107,7 +105,7 @@ Response: `{ "ok": true, "updated": 2, "stats": { ... } }`.
 
 ### 3. `POST` `action: "triggerSync"`
 Payload: `{ "force": false }`
-Scans Google Drive folders (`Notability` & `Zeszyt`) for new/modified PDFs & images, extracts DSD B2 cards via Gemini API, deduplicates & merges into `Vocabulary` sheet, rebuilds `DailySession`, and returns the exact same shape as `getSession`.
+Scans Google Drive folders (`Notability/Niemiecki` & `Zeszyt`) for new/modified PDFs & images, extracts German lesson cards via Gemini API, deduplicates & merges into `Vocabulary` sheet, rebuilds `DailySession`, and returns the exact same shape as `getSession`.
 
 ### 4. `POST` `action: "uploadPhoto"`
 Payload:
@@ -134,3 +132,14 @@ Updates the card in `Vocabulary` sheet and returns `{ "ok": true, "card": { ... 
 ### 8. `POST` `action: "deleteCard"`
 Payload: `{ "id": "..." }`.
 Removes the card from `Vocabulary` and today's `DailySession` sheets, returning `{ "ok": true, "deletedId": "...", "session": { ... }, "stats": { ... }, "recentFiles": [ ... ] }`.
+
+### 9. `GET ?action=listDriveFiles&pin=...`
+Lists up to 40 supported PDF and image files from `Notability/Niemiecki` and `Zeszyt` (newest first) with size, `tooLarge` flag, Drive URL, and processed metadata.
+
+### 10. `POST` `action: "inspectFile"`
+Payload: `{ "fileId": "..." }`.
+Uses Gemini to inspect a scanned PDF/image and return a lightweight table of contents: `{ "ok": true, "file": { ... }, "inspection": { "summary": "...", "pageCountEstimate": 6, "sections": [{ "id": "sec_1", "title": "...", "pages": "str. 1-2", "description": "..." }] } }`.
+
+### 11. `POST` `action: "generateFromFile"`
+Payload: `{ "fileId": "...", "selectedSections": ["..."], "customScope": "strony 2-4, zad. 3", "includeReview": true }`.
+Extracts flashcards strictly from the chosen sections/pages of the file, merges into `Vocabulary`, builds today's `DailySession` (70/30 mix when `includeReview: true`, or focused only on the selected fragment when `includeReview: false`), and returns `{ "ok": true, "extractedCount": 12, "scopeLabel": "...", "session": { ... }, "stats": { ... }, "recentFiles": [ ... ] }`.

@@ -3,12 +3,12 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <title>Niemiecki DSD B2 — Fiszki</title>
-  <meta name="description" content="Szybka powtórka niemieckiego DSD B2 między seriami i 5-minutowe podsumowanie.">
+  <title>Nauka Niemieckiego — Fiszki</title>
+  <meta name="description" content="Szybka powtórka z lekcji niemieckiego i 5-minutowe podsumowanie.">
   <meta name="theme-color" content="#0B0E14" id="meta-theme-color">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <meta name="apple-mobile-web-app-title" content="DSD B2">
+  <meta name="apple-mobile-web-app-title" content="Niemiecki">
   <link rel="manifest" href="./manifest.json">
   <link rel="icon" type="image/svg+xml" href="./icons/icon.svg">
   <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
@@ -33,9 +33,14 @@
               <h1 id="session-lesson-title" class="lesson-title">Ładowanie lekcji...</h1>
               <div id="session-sources-bar" class="sources-bar is-hidden"></div>
             </div>
-            <button type="button" id="btn-direction-toggle" class="pill-toggle" aria-label="Zmień kierunek tłumaczenia">
-              <span id="direction-label">DE → PL</span>
-            </button>
+            <div class="header-controls">
+              <button type="button" id="btn-open-material-picker" class="pill-toggle pill-toggle-accent" aria-label="Wybierz plik i zakres powtórki" title="Wybierz plik PDF i zakres materiału">
+                <span>📄 Zakres</span>
+              </button>
+              <button type="button" id="btn-direction-toggle" class="pill-toggle" aria-label="Zmień kierunek tłumaczenia">
+                <span id="direction-label">DE → PL</span>
+              </button>
+            </div>
           </div>
 
           <div id="drill-banner" class="drill-banner is-hidden">
@@ -165,10 +170,10 @@
         <div id="fc-empty" class="empty-state is-hidden">
           <div class="empty-icon" aria-hidden="true">📚</div>
           <h2>Brak kart w dzisiejszej sesji</h2>
-          <p class="muted-text">Odśwież lekcję z Google Drive albo załaduj Tryb Demo, aby od razu poćwiczyć DSD B2.</p>
+          <p class="muted-text">Wybierz plik PDF z folderu Notability/Niemiecki, odśwież lekcję albo załaduj Tryb Demo, aby od razu poćwiczyć niemiecki.</p>
           <div class="stack-actions">
             <button type="button" id="btn-empty-sync" class="btn btn-primary btn-lg">Przejdź do Sync &amp; Ustawień</button>
-            <button type="button" id="btn-empty-demo" class="btn btn-secondary btn-lg">Załaduj Tryb Demo (DSD B2)</button>
+            <button type="button" id="btn-empty-demo" class="btn btn-secondary btn-lg">Załaduj Tryb Demo (Niemiecki)</button>
           </div>
         </div>
       </section>
@@ -383,12 +388,26 @@
           <div id="sync-status" class="status-box is-hidden" aria-live="polite"></div>
         </section>
 
+        <!-- Drive Files Picker (Scanned PDF Scope Selection) -->
+        <section id="material-picker-section" class="card-surface panel-block">
+          <div class="panel-head">
+            <div>
+              <h3>Wybierz materiał / zakres z PDF</h3>
+              <p id="drive-folder-subtitle" class="muted-text-sm">Pliki z folderu <strong>Notability/Niemiecki</strong> i <strong>Zeszyt</strong>. Kliknij zeskanowany PDF, aby wybrać konkretne strony lub ćwiczenia do powtórki.</p>
+            </div>
+            <button type="button" id="btn-refresh-drive-files" class="btn btn-secondary btn-sm">Odśwież</button>
+          </div>
+          <div id="drive-files-status" class="status-box is-hidden" aria-live="polite"></div>
+          <div id="drive-files-list" class="sources-list"></div>
+          <p id="drive-files-empty-msg" class="muted-text-sm is-hidden">Brak plików PDF lub zdjęć w folderze Notability/Niemiecki. Pamiętaj, aby w Notability włączyć kopię zapasową w formacie PDF.</p>
+        </section>
+
         <!-- Processed Source Files (Drive PDFs & Photos) -->
         <section class="card-surface panel-block">
           <div class="panel-head">
             <div>
               <h3>Przetworzone pliki źródłowe (PDF / zdjęcia)</h3>
-              <p class="muted-text-sm">Kliknij plik, aby otworzyć oryginalny PDF z Notability lub zdjęcie zeszytu na Google Drive.</p>
+              <p class="muted-text-sm">Kliknij plik, aby otworzyć oryginalny PDF z Notability/Niemiecki lub zdjęcie zeszytu na Google Drive.</p>
             </div>
           </div>
           <div id="sources-list" class="sources-list"></div>
@@ -426,7 +445,7 @@
           <div class="setting-row">
             <div>
               <strong>Motyw aplikacji</strong>
-              <p class="muted-text-sm" id="theme-mode-desc">Tryb ciemny (domyślny, dopasowany do Hevy)</p>
+              <p class="muted-text-sm" id="theme-mode-desc">Tryb ciemny (domyślny)</p>
             </div>
             <button type="button" id="btn-theme-toggle" class="btn btn-secondary btn-sm">
               Przełącz na jasny
@@ -437,7 +456,7 @@
 
           <div class="stack-actions">
             <button type="button" id="btn-load-demo" class="btn btn-secondary btn-full">
-              Załaduj Tryb Demo (DSD B2 — 14 kart)
+              Załaduj Tryb Demo (14 kart)
             </button>
           </div>
         </section>
@@ -572,6 +591,50 @@
             </div>
           </div>
         </form>
+      </div>
+    </div>
+
+    <!-- Scanned PDF / Material Scope Picker Modal -->
+    <div id="pdf-scope-modal" class="modal-backdrop is-hidden" role="dialog" aria-modal="true" aria-labelledby="scope-modal-title">
+      <div class="modal-dialog">
+        <div class="modal-header">
+          <h2 id="scope-modal-title">Wybierz zakres powtórki</h2>
+          <button type="button" id="btn-close-scope-modal" class="btn-icon-sm" aria-label="Zamknij okno wyboru zakresu">✕</button>
+        </div>
+
+        <div class="modal-body">
+          <div id="scope-file-banner" class="edit-source-banner"></div>
+
+          <button type="button" id="btn-inspect-pdf" class="btn btn-secondary btn-full">
+            🔍 Rozpoznaj sekcje i strony PDF (AI)
+          </button>
+
+          <div id="scope-modal-status" class="status-box is-hidden" aria-live="polite"></div>
+
+          <div id="scope-sections-wrap" class="scope-sections-wrap is-hidden">
+            <div class="scope-sections-head">
+              <span id="scope-summary-text" class="muted-text-sm"></span>
+              <button type="button" id="btn-toggle-all-sections" class="btn-link">Zaznacz wszystkie</button>
+            </div>
+            <div id="scope-sections-list" class="scope-sections-list"></div>
+          </div>
+
+          <div class="form-field">
+            <label for="input-custom-scope" class="input-label">Własny zakres stron / ćwiczeń / tematów (opcjonalnie)</label>
+            <input type="text" id="input-custom-scope" class="text-input" placeholder="np. strony 2–4, zad. 3 i 5, tekst o środowisku" autocomplete="off">
+            <span class="muted-text-sm">Możesz wpisać strony lub zadania ręcznie (nawet bez skanowania AI) albo doprecyzować zaznaczone sekcje.</span>
+          </div>
+
+          <label class="checkbox-row">
+            <input type="checkbox" id="checkbox-include-review" checked>
+            <span>Dołącz powtórki z poprzednich lekcji (70% nowy zakres / 30% powtórki SRS). Odznacz, aby powtarzać <strong>tylko wybrany fragment</strong>.</span>
+          </label>
+
+          <div class="modal-footer">
+            <button type="button" id="btn-cancel-scope" class="btn btn-ghost btn-sm">Anuluj</button>
+            <button type="button" id="btn-generate-scope" class="btn btn-primary btn-sm">Wygeneruj powtórkę</button>
+          </div>
+        </div>
       </div>
     </div>
   </div>

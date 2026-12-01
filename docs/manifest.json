@@ -1,7 +1,7 @@
 {
-  "name": "Niemiecki DSD B2 — Fiszki",
-  "short_name": "DSD B2",
-  "description": "Szybka powtórka niemieckiego DSD B2 na przerwy między seriami i 5-minutowe podsumowanie.",
+  "name": "Nauka Niemieckiego — Fiszki",
+  "short_name": "Niemiecki",
+  "description": "Szybka powtórka z lekcji niemieckiego i 5-minutowe podsumowanie.",
   "lang": "pl",
   "start_url": "./",
   "scope": "./",

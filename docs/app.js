@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Niemiecki DSD B2 — Mobile PWA Application Logic
+   Nauka Niemieckiego — Mobile PWA Application Logic
    Pure ES6+ Vanilla JS • CORS-safe Google Apps Script client • Offline-ready
    ========================================================================== */
 
@@ -19,7 +19,7 @@
   };
 
   /* ------------------------------------------------------------------------
-     Rich 14-Card Realistic DSD B2 Demo Session (Auto-loaded before API setup)
+     Rich 14-Card Realistic German Lesson Demo Session
      ------------------------------------------------------------------------ */
   const DEMO_STATS = {
     totalVocab: 128,
@@ -31,16 +31,16 @@
   const DEMO_SESSION = {
     date: new Date().toISOString().slice(0, 10),
     mode: 'demo',
-    lessonTitle: 'Medien, Umwelt & DSD B2 Grammatik (Demo)',
+    lessonTitle: 'Medien, Umwelt & Grammatik (Demo)',
     generatedAt: new Date().toISOString(),
     newCount: 10,
     reviewCount: 4,
     sources: [
       {
-        fileId: '',
-        fileName: 'Demo_Medien_Umwelt_DSD_B2.pdf',
-        folder: 'Notability',
-        lessonTitle: 'Medien, Umwelt & DSD B2 Grammatik (Demo)',
+        fileId: 'demo_pdf_1',
+        fileName: 'Niemiecki_skany_Medien_Umwelt.pdf',
+        folder: 'Notability/Niemiecki',
+        lessonTitle: 'Medien, Umwelt & Grammatik (Demo)',
         cardsExtracted: 14,
         fileUrl: ''
       }
@@ -61,7 +61,7 @@
         quizSentence: 'Die technische ___ verändert unseren Alltag enorm.',
         quizAnswer: 'Entwicklung',
         quizDistractors: ['Entscheidung', 'Erfahrung', 'Erklärung'],
-        sourceLesson: 'Demo DSD B2: Medien & Technik',
+        sourceLesson: 'Lekcja: Medien & Technik',
         isNew: true,
         box: 1,
         lapses: 0,
@@ -82,7 +82,7 @@
         quizSentence: 'Soziale Medien haben einen großen ___ auf Jugendliche.',
         quizAnswer: 'Einfluss',
         quizDistractors: ['Eindruck', 'Eingang', 'Einblick'],
-        sourceLesson: 'Demo DSD B2: Medien & Technik',
+        sourceLesson: 'Lekcja: Medien & Technik',
         isNew: true,
         box: 1,
         lapses: 0,
@@ -103,7 +103,7 @@
         quizSentence: 'Das ___ für den Klimaschutz wächst weltweit.',
         quizAnswer: 'Bewusstsein',
         quizDistractors: ['Verhalten', 'Vertrauen', 'Verständnis'],
-        sourceLesson: 'Demo DSD B2: Umwelt & Nachhaltigkeit',
+        sourceLesson: 'Lekcja: Umwelt & Nachhaltigkeit',
         isNew: true,
         box: 1,
         lapses: 0,
@@ -124,7 +124,7 @@
         quizSentence: 'Im Unterricht setzen wir uns intensiv ___ dem Thema KI auseinander.',
         quizAnswer: 'mit',
         quizDistractors: ['für', 'über', 'auf'],
-        sourceLesson: 'Demo DSD B2: Medien & Technik',
+        sourceLesson: 'Lekcja: Medien & Technik',
         isNew: true,
         box: 1,
         lapses: 0,
@@ -145,7 +145,7 @@
         quizSentence: '___ spielt bei modernen Unternehmen eine zentrale Rolle.',
         quizAnswer: 'Nachhaltigkeit',
         quizDistractors: ['Notwendigkeit', 'Möglichkeit', 'Gerechtigkeit'],
-        sourceLesson: 'Demo DSD B2: Umwelt & Nachhaltigkeit',
+        sourceLesson: 'Lekcja: Umwelt & Nachhaltigkeit',
         isNew: true,
         box: 1,
         lapses: 0,
@@ -166,7 +166,7 @@
         quizSentence: 'Viele Menschen möchten im Alltag nicht ___ ihr Auto verzichten.',
         quizAnswer: 'auf',
         quizDistractors: ['von', 'mit', 'an'],
-        sourceLesson: 'Demo DSD B2: Umwelt & Nachhaltigkeit',
+        sourceLesson: 'Lekcja: Umwelt & Nachhaltigkeit',
         isNew: true,
         box: 1,
         lapses: 0,
@@ -187,7 +187,7 @@
         quizSentence: '___ die Prüfung sehr schwer war, hat er sie mit Bravour bestanden.',
         quizAnswer: 'Obwohl',
         quizDistractors: ['Trotzdem', 'Deshalb', 'Außerdem'],
-        sourceLesson: 'Demo DSD B2: Grammatik',
+        sourceLesson: 'Lekcja: Grammatik',
         isNew: true,
         box: 1,
         lapses: 0,
@@ -208,7 +208,7 @@
         quizSentence: 'Ein wesentlicher ___ des Online-Lernens ist die zeitliche Flexibilität.',
         quizAnswer: 'Vorteil',
         quizDistractors: ['Vorwurf', 'Vorschlag', 'Vorbild'],
-        sourceLesson: 'Demo DSD B2: Erörterung (DSD)',
+        sourceLesson: 'Lekcja: Erörterung & Argumentation',
         isNew: true,
         box: 1,
         lapses: 0,
@@ -229,7 +229,7 @@
         quizSentence: 'Je früher wir anfangen, ___ entspannter sind wir vor dem Abitur.',
         quizAnswer: 'desto',
         quizDistractors: ['dass', 'als', 'wie'],
-        sourceLesson: 'Demo DSD B2: Grammatik',
+        sourceLesson: 'Lekcja: Grammatik',
         isNew: true,
         box: 1,
         lapses: 0,
@@ -250,7 +250,7 @@
         quizSentence: 'Sie hat in der Diskussion sehr ___ Argumente genannt.',
         quizAnswer: 'überzeugende',
         quizDistractors: ['überraschte', 'übertriebene', 'überforderte'],
-        sourceLesson: 'Demo DSD B2: Erörterung (DSD)',
+        sourceLesson: 'Lekcja: Erörterung & Argumentation',
         isNew: true,
         box: 1,
         lapses: 0,
@@ -330,7 +330,7 @@
         exampleDe: 'Nach dem Abitur ziehe ich ein Data-Science-Studium in der Schweiz in Betracht.',
         examplePl: 'Po maturze biorę pod uwagę studia Data Science w Szwajcarii.',
         cardType: 'grammar',
-        grammarNote: 'Funktionsverbgefüge (wyrażenie rzeczownikowo-czasownikowe) — bardzo cenione na egzaminie DSD II B2.',
+        grammarNote: 'Funktionsverbgefüge (wyrażenie rzeczownikowo-czasownikowe) — bardzo przydatne w rozprawkach i wypowiedziach ustnych.',
         quizSentence: 'Nach dem Abitur ziehe ich ein Studium in der Schweiz in ___.',
         quizAnswer: 'Betracht',
         quizDistractors: ['Besitz', 'Betrieb', 'Bezug'],
@@ -342,6 +342,49 @@
       }
     ]
   };
+
+  const DEMO_DRIVE_FILES = [
+    {
+      fileId: 'demo_pdf_1',
+      fileName: 'Niemiecki_skany_Medien_Umwelt.pdf',
+      folder: 'Notability/Niemiecki',
+      mimeType: 'application/pdf',
+      isPdf: true,
+      sizeBytes: 3450000,
+      tooLarge: false,
+      lastUpdated: new Date().toISOString(),
+      fileUrl: '',
+      processed: true,
+      cardsExtracted: 14,
+      demoInspection: {
+        summary: 'Zeskanowany zestaw kart pracy: media, ekologia oraz ćwiczenia gramatyczne (6 stron).',
+        pageCountEstimate: 6,
+        sections: [
+          {
+            id: 'demo_sec_1',
+            title: 'Tekst i słownictwo: Medien & Technik',
+            pages: 'str. 1–2',
+            description: 'Słówka z tekstu o mediach społecznościowych i sztucznej inteligencji.',
+            cardIds: ['demo_1', 'demo_2', 'demo_4']
+          },
+          {
+            id: 'demo_sec_2',
+            title: 'Tekst i zadania: Umwelt & Nachhaltigkeit',
+            pages: 'str. 3–4',
+            description: 'Ochrona klimatu, zrównoważony rozwój i czasowniki z rekcją.',
+            cardIds: ['demo_3', 'demo_5', 'demo_6']
+          },
+          {
+            id: 'demo_sec_3',
+            title: 'Gramatyka i argumentacja (ćw. 1–4)',
+            pages: 'str. 5–6',
+            description: 'Spójniki obwohl/trotzdem, je... desto..., zalety i wady.',
+            cardIds: ['demo_7', 'demo_8', 'demo_9', 'demo_10']
+          }
+        ]
+      }
+    }
+  ];
 
   /* ------------------------------------------------------------------------
      Application State
@@ -356,6 +399,8 @@
     session: null,
     stats: null,
     recentFiles: [],
+    driveFiles: [],
+    notabilityFolderName: 'Notability/Niemiecki',
     isDemo: false,
 
     // Flashcards deck state
@@ -372,6 +417,11 @@
     // Edit modal state
     editingCardId: null,
     deleteConfirmArmed: false,
+
+    // Scanned PDF scope picker modal state
+    scopeFile: null,
+    scopeSections: [],
+    selectedSectionIds: new Set(),
 
     // Quiz state
     quizCards: [],
@@ -405,6 +455,7 @@
     modeBadge: $('session-mode-badge'),
     lessonTitle: $('session-lesson-title'),
     sessionSourcesBar: $('session-sources-bar'),
+    btnOpenMaterialPicker: $('btn-open-material-picker'),
     btnDirection: $('btn-direction-toggle'),
     directionLabel: $('direction-label'),
     drillBanner: $('drill-banner'),
@@ -498,6 +549,12 @@
     btnFetchSession: $('btn-fetch-session'),
     btnFlushQueue: $('btn-flush-queue'),
     syncStatus: $('sync-status'),
+    materialPickerSection: $('material-picker-section'),
+    driveFolderSubtitle: $('drive-folder-subtitle'),
+    btnRefreshDriveFiles: $('btn-refresh-drive-files'),
+    driveFilesStatus: $('drive-files-status'),
+    driveFilesList: $('drive-files-list'),
+    driveFilesEmptyMsg: $('drive-files-empty-msg'),
     sourcesList: $('sources-list'),
     sourcesEmptyMsg: $('sources-empty-msg'),
     inputPhoto: $('input-notebook-photo'),
@@ -528,7 +585,23 @@
     editModalStatus: $('edit-modal-status'),
     btnDeleteCard: $('btn-delete-card'),
     btnCancelEdit: $('btn-cancel-edit'),
-    btnSaveEdit: $('btn-save-edit')
+    btnSaveEdit: $('btn-save-edit'),
+
+    // Scanned PDF Scope Picker modal
+    pdfScopeModal: $('pdf-scope-modal'),
+    scopeModalTitle: $('scope-modal-title'),
+    btnCloseScopeModal: $('btn-close-scope-modal'),
+    scopeFileBanner: $('scope-file-banner'),
+    btnInspectPdf: $('btn-inspect-pdf'),
+    scopeModalStatus: $('scope-modal-status'),
+    scopeSectionsWrap: $('scope-sections-wrap'),
+    scopeSummaryText: $('scope-summary-text'),
+    btnToggleAllSections: $('btn-toggle-all-sections'),
+    scopeSectionsList: $('scope-sections-list'),
+    inputCustomScope: $('input-custom-scope'),
+    checkboxIncludeReview: $('checkbox-include-review'),
+    btnCancelScope: $('btn-cancel-scope'),
+    btnGenerateScope: $('btn-generate-scope')
   };
 
   /* ------------------------------------------------------------------------
@@ -755,7 +828,7 @@
     }
     if (dom.themeModeDesc && dom.btnThemeToggle) {
       if (state.theme === 'dark') {
-        dom.themeModeDesc.textContent = 'Tryb ciemny (domyślny, dopasowany do Hevy)';
+        dom.themeModeDesc.textContent = 'Tryb ciemny (domyślny)';
         dom.btnThemeToggle.textContent = 'Przełącz na jasny';
       } else {
         dom.themeModeDesc.textContent = 'Tryb jasny (wysoki kontrast na dzień)';
@@ -845,8 +918,9 @@
   function loadDemoSession() {
     const clonedSession = JSON.parse(JSON.stringify(DEMO_SESSION));
     const clonedStats = JSON.parse(JSON.stringify(DEMO_STATS));
+    state.driveFiles = JSON.parse(JSON.stringify(DEMO_DRIVE_FILES));
     applySessionData(clonedSession, clonedStats, true, clonedSession.sources);
-    showToast('Załadowano Tryb Demo (14 kart DSD B2).');
+    showToast('Załadowano Tryb Demo (14 kart).');
   }
 
   /* ------------------------------------------------------------------------
@@ -950,6 +1024,9 @@
       renderRecap();
     } else if (tabName === 'settings') {
       renderSettingsMeta();
+      if (isApiConfigured() && state.driveFiles.length === 0) {
+        fetchDriveFiles(true);
+      }
     }
 
     window.scrollTo({ top: 0, behavior: 'instant' });
@@ -1004,7 +1081,7 @@
     const s = state.session;
     if (!s) return;
 
-    dom.lessonTitle.textContent = s.lessonTitle || 'Dzisiejsza sesja DSD B2';
+    dom.lessonTitle.textContent = s.lessonTitle || 'Dzisiejsza lekcja niemieckiego';
     renderSessionSources();
 
     dom.modeBadge.className = 'badge';
@@ -1677,6 +1754,7 @@
     const modeNote = state.isDemo ? ' (Tryb Demo)' : '';
     dom.syncMetaInfo.textContent = `Ostatnia synchronizacja: ${formatDateTime(lastSync)}${modeNote}`;
     updateQueueButton();
+    renderDriveFilesList();
     renderSettingsSources();
   }
 
@@ -1754,11 +1832,13 @@
       const data = await apiGet('health');
       const geminiInfo = data.hasGeminiKey ? 'OK' : 'BRAK klucza';
       const foldersInfo = data.foldersReady ? 'OK' : 'do utworzenia';
+      const folderName = data.notabilityFolderName ? ` • Folder: ${data.notabilityFolderName}` : '';
       setStatusBox(
         dom.healthStatus,
-        `Połączono! Wersja: ${data.version || '1.0'} • Strefa: ${data.timezone || 'Europe/Warsaw'} • Gemini API: ${geminiInfo} • Foldery Drive: ${foldersInfo}`,
+        `Połączono! Wersja: ${data.version || '1.2'} • Strefa: ${data.timezone || 'Europe/Warsaw'} • Gemini API: ${geminiInfo} • Foldery Drive: ${foldersInfo}${folderName}`,
         'ok'
       );
+      fetchDriveFiles(true);
     } catch (err) {
       setStatusBox(dom.healthStatus, `Błąd połączenia: ${err.message}`, 'err');
     } finally {
@@ -1799,12 +1879,13 @@
     dom.btnTriggerSync.disabled = true;
     const origText = dom.btnTriggerSync.textContent;
     dom.btnTriggerSync.textContent = 'Synchronizuję z Google Drive...';
-    setStatusBox(dom.syncStatus, 'Skanuję foldery Notability i Zeszyt oraz generuję fiszki DSD B2 (może potrwać 10–25 s)...', '');
+    setStatusBox(dom.syncStatus, 'Skanuję folder Notability/Niemiecki oraz Zeszyt i generuję fiszki (może potrwać 10–25 s)...', '');
 
     try {
       await flushReviewQueue(true);
       const data = await apiPost('triggerSync', { force: false });
       applySessionData(data.session, data.stats, false, data.recentFiles);
+      fetchDriveFiles(true);
       const s = data.session || {};
       const total = Array.isArray(s.cards) ? s.cards.length : 0;
       setStatusBox(
@@ -2109,6 +2190,371 @@
   }
 
   /* ------------------------------------------------------------------------
+     Drive File Picker & Scanned PDF Scope Selection
+     ------------------------------------------------------------------------ */
+  function formatFileSize(bytes) {
+    const num = Number(bytes) || 0;
+    if (num <= 0) return '';
+    if (num < 1024 * 1024) {
+      return `${Math.max(1, Math.round(num / 1024))} KB`;
+    }
+    return `${(num / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  async function fetchDriveFiles(silent) {
+    if (state.isDemo || !isApiConfigured()) {
+      state.driveFiles = JSON.parse(JSON.stringify(DEMO_DRIVE_FILES));
+      renderDriveFilesList();
+      if (!silent) {
+        setStatusBox(dom.driveFilesStatus, 'Tryb Demo — pokazuję przykładowy zeskanowany PDF z sekcjami do wyboru.', 'ok');
+      }
+      return;
+    }
+
+    if (dom.btnRefreshDriveFiles) {
+      dom.btnRefreshDriveFiles.disabled = true;
+      dom.btnRefreshDriveFiles.textContent = 'Ładowanie...';
+    }
+    if (!silent) {
+      setStatusBox(dom.driveFilesStatus, 'Pobieranie listy plików z Notability/Niemiecki i Zeszyt...', '');
+    }
+
+    try {
+      const data = await apiGet('listDriveFiles');
+      state.driveFiles = Array.isArray(data.files) ? data.files : [];
+      if (data.notabilityFolderName) {
+        state.notabilityFolderName = `Notability/${data.notabilityFolderName}`;
+      }
+      renderDriveFilesList();
+      if (!silent) {
+        setStatusBox(
+          dom.driveFilesStatus,
+          `Znaleziono ${state.driveFiles.length} plików PDF / zdjęć w ${state.notabilityFolderName} i Zeszyt.`,
+          'ok'
+        );
+      } else if (dom.driveFilesStatus) {
+        dom.driveFilesStatus.classList.add('is-hidden');
+      }
+    } catch (err) {
+      if (!silent) {
+        setStatusBox(dom.driveFilesStatus, `Błąd pobierania plików: ${err.message}`, 'err');
+      }
+    } finally {
+      if (dom.btnRefreshDriveFiles) {
+        dom.btnRefreshDriveFiles.disabled = false;
+        dom.btnRefreshDriveFiles.textContent = 'Odśwież';
+      }
+    }
+  }
+
+  function renderDriveFilesList() {
+    if (!dom.driveFilesList || !dom.driveFilesEmptyMsg) return;
+    dom.driveFilesList.textContent = '';
+
+    const files = Array.isArray(state.driveFiles) ? state.driveFiles : [];
+    if (files.length === 0) {
+      dom.driveFilesEmptyMsg.classList.remove('is-hidden');
+      return;
+    }
+
+    dom.driveFilesEmptyMsg.classList.add('is-hidden');
+
+    files.forEach((f) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'drive-file-item' + (f.tooLarge ? ' is-too-large' : '');
+
+      const main = document.createElement('div');
+      main.className = 'source-item-main';
+
+      const icon = f.isPdf || String(f.fileName || '').toLowerCase().endsWith('.pdf') ? '📄' : '🖼️';
+      const title = document.createElement('span');
+      title.className = 'source-item-title';
+      title.textContent = `${icon} ${f.fileName || 'Plik'}`;
+
+      const meta = document.createElement('span');
+      meta.className = 'source-item-meta';
+      const parts = [];
+      if (f.folder) parts.push(f.folder);
+      const sizeStr = formatFileSize(f.sizeBytes);
+      if (sizeStr) parts.push(sizeStr);
+      if (f.lastUpdated) parts.push(formatDateTime(f.lastUpdated));
+      if (f.processed) parts.push(`Przerabiany (${f.cardsExtracted || 0} fiszek)`);
+      meta.textContent = parts.join(' • ');
+
+      main.appendChild(title);
+      main.appendChild(meta);
+      btn.appendChild(main);
+
+      const badge = document.createElement('span');
+      badge.className = 'drive-file-badge' + (f.tooLarge ? ' is-warn' : '');
+      badge.textContent = f.tooLarge ? '>15 MB' : 'Wybierz zakres';
+      btn.appendChild(badge);
+
+      btn.addEventListener('click', () => {
+        if (f.tooLarge) {
+          showToast('Plik przekracza 15 MB — skompresuj lub podziel PDF przed analizą.');
+          return;
+        }
+        openScopeModal(f);
+      });
+
+      dom.driveFilesList.appendChild(btn);
+    });
+  }
+
+  function updateScopeGenerateButtonLabel() {
+    if (!dom.btnGenerateScope) return;
+    const selectedCount = state.selectedSectionIds.size;
+    const customText = dom.inputCustomScope ? dom.inputCustomScope.value.trim() : '';
+    if (selectedCount > 0) {
+      dom.btnGenerateScope.textContent = `Wygeneruj powtórkę (wybrane: ${selectedCount})`;
+    } else if (customText) {
+      dom.btnGenerateScope.textContent = 'Wygeneruj z wpisanego zakresu';
+    } else {
+      dom.btnGenerateScope.textContent = 'Wygeneruj z całego pliku';
+    }
+  }
+
+  function openScopeModal(file) {
+    if (!file || !dom.pdfScopeModal) return;
+
+    state.scopeFile = file;
+    state.scopeSections = [];
+    state.selectedSectionIds = new Set();
+
+    dom.scopeModalTitle.textContent = 'Wybierz zakres powtórki';
+    dom.scopeModalStatus.classList.add('is-hidden');
+    dom.scopeSectionsWrap.classList.add('is-hidden');
+    dom.scopeSectionsList.textContent = '';
+    dom.inputCustomScope.value = '';
+    dom.checkboxIncludeReview.checked = true;
+    dom.btnInspectPdf.disabled = false;
+    dom.btnInspectPdf.textContent = '🔍 Rozpoznaj sekcje i strony PDF (AI)';
+    dom.btnGenerateScope.disabled = false;
+
+    dom.scopeFileBanner.textContent = '';
+    const infoSpan = document.createElement('span');
+    const sizeStr = formatFileSize(file.sizeBytes);
+    infoSpan.textContent = `${file.fileName}${sizeStr ? ` (${sizeStr})` : ''}`;
+    dom.scopeFileBanner.appendChild(infoSpan);
+
+    if (file.fileUrl) {
+      const link = document.createElement('a');
+      link.className = 'card-source-link';
+      link.href = file.fileUrl;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.textContent = 'Otwórz PDF ↗';
+      dom.scopeFileBanner.appendChild(link);
+    }
+
+    updateScopeGenerateButtonLabel();
+    dom.pdfScopeModal.classList.remove('is-hidden');
+
+    // In Demo Mode, show demo sections immediately so the UX is clear
+    if (file.demoInspection) {
+      state.scopeSections = file.demoInspection.sections || [];
+      renderScopeSections(file.demoInspection.summary || '');
+    }
+  }
+
+  function closeScopeModal() {
+    if (!dom.pdfScopeModal) return;
+    dom.pdfScopeModal.classList.add('is-hidden');
+    state.scopeFile = null;
+    state.scopeSections = [];
+    state.selectedSectionIds = new Set();
+  }
+
+  function renderScopeSections(summary) {
+    if (!dom.scopeSectionsWrap || !dom.scopeSectionsList) return;
+    dom.scopeSectionsList.textContent = '';
+
+    if (!state.scopeSections || state.scopeSections.length === 0) {
+      dom.scopeSectionsWrap.classList.add('is-hidden');
+      return;
+    }
+
+    dom.scopeSummaryText.textContent = summary || `Rozpoznano ${state.scopeSections.length} sekcji w pliku:`;
+    dom.scopeSectionsWrap.classList.remove('is-hidden');
+
+    state.scopeSections.forEach((sec) => {
+      const label = document.createElement('label');
+      label.className = 'scope-section-item';
+
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = state.selectedSectionIds.has(sec.id);
+      cb.addEventListener('change', () => {
+        if (cb.checked) {
+          state.selectedSectionIds.add(sec.id);
+        } else {
+          state.selectedSectionIds.delete(sec.id);
+        }
+        updateScopeToggleAllText();
+        updateScopeGenerateButtonLabel();
+      });
+
+      const body = document.createElement('div');
+      body.className = 'scope-section-body';
+
+      const top = document.createElement('div');
+      top.className = 'scope-section-top';
+
+      const title = document.createElement('span');
+      title.className = 'scope-section-title';
+      title.textContent = sec.title || 'Sekcja';
+      top.appendChild(title);
+
+      if (sec.pages) {
+        const pages = document.createElement('span');
+        pages.className = 'scope-section-pages';
+        pages.textContent = sec.pages;
+        top.appendChild(pages);
+      }
+
+      body.appendChild(top);
+
+      if (sec.description) {
+        const desc = document.createElement('span');
+        desc.className = 'scope-section-desc';
+        desc.textContent = sec.description;
+        body.appendChild(desc);
+      }
+
+      label.appendChild(cb);
+      label.appendChild(body);
+      dom.scopeSectionsList.appendChild(label);
+    });
+
+    updateScopeToggleAllText();
+    updateScopeGenerateButtonLabel();
+  }
+
+  function updateScopeToggleAllText() {
+    if (!dom.btnToggleAllSections) return;
+    const allSelected = state.scopeSections.length > 0 && state.selectedSectionIds.size === state.scopeSections.length;
+    dom.btnToggleAllSections.textContent = allSelected ? 'Odznacz wszystkie' : 'Zaznacz wszystkie';
+  }
+
+  async function inspectSelectedFile() {
+    if (!state.scopeFile) return;
+
+    if (state.scopeFile.demoInspection) {
+      state.scopeSections = state.scopeFile.demoInspection.sections || [];
+      renderScopeSections(state.scopeFile.demoInspection.summary || '');
+      setStatusBox(dom.scopeModalStatus, 'Tryb Demo: rozpoznano 3 sekcje w przykładowym PDF. Zaznacz te, które chcesz powtórzyć.', 'ok');
+      return;
+    }
+
+    if (!isApiConfigured()) {
+      setStatusBox(dom.scopeModalStatus, 'Skonfiguruj najpierw połączenie z Google Apps Script.', 'err');
+      return;
+    }
+
+    dom.btnInspectPdf.disabled = true;
+    dom.btnInspectPdf.textContent = 'Analizuję strukturę PDF...';
+    setStatusBox(dom.scopeModalStatus, 'Gemini przegląda strony i ćwiczenia w pliku (5–15 s)...', '');
+
+    try {
+      const data = await apiPost('inspectFile', { fileId: state.scopeFile.fileId });
+      const inspection = data.inspection || {};
+      state.scopeSections = Array.isArray(inspection.sections) ? inspection.sections : [];
+      state.selectedSectionIds = new Set();
+
+      if (state.scopeSections.length === 0) {
+        setStatusBox(dom.scopeModalStatus, 'Nie wykryto osobnych sekcji — wpisz zakres stron lub zadań ręcznie poniżej.', '');
+      } else {
+        renderScopeSections(inspection.summary || '');
+        setStatusBox(
+          dom.scopeModalStatus,
+          `Rozpoznano ${state.scopeSections.length} sekcji! Zaznacz części przerobione na lekcji i kliknij „Wygeneruj powtórkę”.`,
+          'ok'
+        );
+      }
+    } catch (err) {
+      setStatusBox(dom.scopeModalStatus, `Błąd rozpoznawania PDF: ${err.message}`, 'err');
+    } finally {
+      dom.btnInspectPdf.disabled = false;
+      dom.btnInspectPdf.textContent = '🔍 Rozpoznaj ponownie sekcje PDF (AI)';
+    }
+  }
+
+  async function generateFromSelectedScope() {
+    if (!state.scopeFile) return;
+
+    const chosenSections = state.scopeSections.filter((s) => state.selectedSectionIds.has(s.id));
+    const selectedLabels = chosenSections.map((s) => (s.pages ? `${s.title} (${s.pages})` : s.title));
+    const customScope = dom.inputCustomScope ? dom.inputCustomScope.value.trim() : '';
+    const includeReview = dom.checkboxIncludeReview ? dom.checkboxIncludeReview.checked : true;
+
+    // Demo Mode handling
+    if (state.scopeFile.demoInspection) {
+      const cloned = JSON.parse(JSON.stringify(DEMO_SESSION));
+      const allowedIds = new Set();
+      chosenSections.forEach((sec) => {
+        (sec.cardIds || []).forEach((id) => allowedIds.add(id));
+      });
+      if (allowedIds.size > 0) {
+        const filteredNew = cloned.cards.filter((c) => allowedIds.has(c.id));
+        const reviewCards = includeReview ? cloned.cards.filter((c) => !c.isNew) : [];
+        cloned.cards = [...filteredNew, ...reviewCards];
+        cloned.newCount = filteredNew.length;
+        cloned.reviewCount = reviewCards.length;
+        const label = customScope || chosenSections.map((s) => s.pages || s.title).join(', ');
+        cloned.lessonTitle = `Wybrany zakres: ${label} (Demo)`;
+      } else if (customScope) {
+        cloned.lessonTitle = `Zakres: ${customScope} (Demo)`;
+      }
+      applySessionData(cloned, JSON.parse(JSON.stringify(DEMO_STATS)), true, cloned.sources);
+      closeScopeModal();
+      switchTab('flashcards');
+      showToast(`Gotowa powtórka (${cloned.cards.length} kart)!`);
+      return;
+    }
+
+    if (!isApiConfigured()) {
+      setStatusBox(dom.scopeModalStatus, 'Brak skonfigurowanego połączenia z backendem.', 'err');
+      return;
+    }
+
+    dom.btnGenerateScope.disabled = true;
+    dom.btnInspectPdf.disabled = true;
+    const prevLabel = dom.btnGenerateScope.textContent;
+    dom.btnGenerateScope.textContent = 'Generuję fiszki...';
+    setStatusBox(
+      dom.scopeModalStatus,
+      'Wyodrębniam fiszki i quiz wyłącznie z wybranego zakresu PDF (10–25 s)...',
+      ''
+    );
+
+    try {
+      await flushReviewQueue(true);
+      const data = await apiPost('generateFromFile', {
+        fileId: state.scopeFile.fileId,
+        selectedSections: selectedLabels,
+        customScope,
+        includeReview
+      });
+
+      applySessionData(data.session, data.stats, false, data.recentFiles);
+      fetchDriveFiles(true);
+      closeScopeModal();
+      switchTab('flashcards');
+      const total = (data.session && Array.isArray(data.session.cards)) ? data.session.cards.length : 0;
+      showToast(`Gotowa powtórka: ${total} kart (${data.scopeLabel || 'wybrany zakres'})!`);
+    } catch (err) {
+      setStatusBox(dom.scopeModalStatus, `Błąd generowania powtórki: ${err.message}`, 'err');
+    } finally {
+      dom.btnGenerateScope.disabled = false;
+      dom.btnInspectPdf.disabled = false;
+      dom.btnGenerateScope.textContent = prevLabel;
+      updateScopeGenerateButtonLabel();
+    }
+  }
+
+  /* ------------------------------------------------------------------------
      Render All & Event Wiring
      ------------------------------------------------------------------------ */
   function renderAll() {
@@ -2125,6 +2571,18 @@
     });
 
     // Flashcards
+    if (dom.btnOpenMaterialPicker) {
+      dom.btnOpenMaterialPicker.addEventListener('click', () => {
+        switchTab('settings');
+        fetchDriveFiles(true);
+        if (dom.materialPickerSection) {
+          setTimeout(() => {
+            dom.materialPickerSection.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }, 50);
+        }
+      });
+    }
+
     dom.btnDirection.addEventListener('click', () => {
       applyDirection(state.direction === 'DE_PL' ? 'PL_DE' : 'DE_PL');
     });
@@ -2185,6 +2643,13 @@
 
     // Desktop keyboard shortcuts (Edge)
     document.addEventListener('keydown', (e) => {
+      if (dom.pdfScopeModal && !dom.pdfScopeModal.classList.contains('is-hidden')) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          closeScopeModal();
+        }
+        return;
+      }
       if (dom.editModal && !dom.editModal.classList.contains('is-hidden')) {
         if (e.key === 'Escape') {
           e.preventDefault();
@@ -2244,6 +2709,42 @@
     dom.btnToggleTsv.addEventListener('click', () => {
       dom.quizletFallbackWrap.classList.toggle('is-hidden');
     });
+
+    // Scanned PDF Scope Picker Modal
+    if (dom.btnRefreshDriveFiles) {
+      dom.btnRefreshDriveFiles.addEventListener('click', () => fetchDriveFiles(false));
+    }
+    if (dom.btnCloseScopeModal) {
+      dom.btnCloseScopeModal.addEventListener('click', closeScopeModal);
+    }
+    if (dom.btnCancelScope) {
+      dom.btnCancelScope.addEventListener('click', closeScopeModal);
+    }
+    if (dom.pdfScopeModal) {
+      dom.pdfScopeModal.addEventListener('click', (e) => {
+        if (e.target === dom.pdfScopeModal) closeScopeModal();
+      });
+    }
+    if (dom.btnInspectPdf) {
+      dom.btnInspectPdf.addEventListener('click', inspectSelectedFile);
+    }
+    if (dom.btnToggleAllSections) {
+      dom.btnToggleAllSections.addEventListener('click', () => {
+        const allSelected = state.scopeSections.length > 0 && state.selectedSectionIds.size === state.scopeSections.length;
+        if (allSelected) {
+          state.selectedSectionIds.clear();
+        } else {
+          state.scopeSections.forEach((s) => state.selectedSectionIds.add(s.id));
+        }
+        renderScopeSections(dom.scopeSummaryText.textContent);
+      });
+    }
+    if (dom.inputCustomScope) {
+      dom.inputCustomScope.addEventListener('input', updateScopeGenerateButtonLabel);
+    }
+    if (dom.btnGenerateScope) {
+      dom.btnGenerateScope.addEventListener('click', generateFromSelectedScope);
+    }
 
     // Settings
     dom.btnTogglePin.addEventListener('click', () => {
@@ -2313,6 +2814,7 @@
         applySessionData({ date: '', mode: 'empty', lessonTitle: 'Łączenie z serwerem...', sources: [], cards: [] }, cachedStats, false, cachedSources);
       }
       fetchCurrentSession(true);
+      fetchDriveFiles(true);
       flushReviewQueue(true);
     } else {
       loadDemoSession();
