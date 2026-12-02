@@ -393,9 +393,14 @@
           <div class="panel-head">
             <div>
               <h3>Wybierz materiał / zakres z Notability lub PDF</h3>
-              <p id="drive-folder-subtitle" class="muted-text-sm">Pliki z folderu <strong>Notability/Niemiecki</strong> (.pdf i .ntb) oraz <strong>Zeszyt</strong>. Kliknij plik, aby wybrać konkretne strony lub ćwiczenia do powtórki.</p>
+              <p id="drive-folder-subtitle" class="muted-text-sm">Pliki z folderu <strong>Notability/Niemiecki</strong> (.pdf i .ntb) oraz <strong>Zeszyt</strong>. Kliknij plik, aby wybrać strony/sekcje, albo zaznacz kilka plików (np. 3 pliki <em>die Welle</em>) i zrób wspólną powtórkę.</p>
             </div>
             <button type="button" id="btn-refresh-drive-files" class="btn btn-secondary btn-sm">Odśwież</button>
+          </div>
+          <div id="multi-file-bar" class="multi-file-bar is-hidden">
+            <button type="button" id="btn-generate-multi-files" class="btn btn-primary btn-full">
+              Wygeneruj powtórkę z wybranych plików (0)
+            </button>
           </div>
           <div id="drive-files-status" class="status-box is-hidden" aria-live="polite"></div>
           <div id="drive-files-list" class="sources-list"></div>

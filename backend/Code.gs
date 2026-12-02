@@ -16,9 +16,16 @@
  * CONSTANTS & CONFIGURATION
  * ========================================================================== */
 
-const APP_VERSION = '1.3.0';
+const APP_VERSION = '1.4.0';
 const TIMEZONE = 'Europe/Warsaw';
-const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
+const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
+const DEPRECATED_GEMINI_MODELS = {
+  'gemini-2.5-flash': true,
+  'gemini-2.0-flash': true,
+  'gemini-2.0-flash-exp': true,
+  'gemini-1.5-flash': true,
+  'gemini-1.5-pro': true
+};
 
 const DAILY_TARGET_CARDS = 20;
 const NEW_CARD_RATIO = 0.7;
@@ -50,6 +57,7 @@ const PROPS = {
   NOTABILITY_FOLDER_ID: 'NOTABILITY_FOLDER_ID',
   ZESZYT_FOLDER_ID: 'ZESZYT_FOLDER_ID',
   LAST_AUTO_SYNC_DATE: 'LAST_AUTO_SYNC_DATE',
+  LAST_AUTO_SYNC_VERSION: 'LAST_AUTO_SYNC_VERSION',
   LAST_SYNC_AT: 'LAST_SYNC_AT'
 };
 
@@ -379,20 +387,36 @@ function checkScheduleAndSync() {
   const todayStr = formatDateWarsaw(now);
   const props = PropertiesService.getScriptProperties();
 
-  // Never double-run on the same calendar day
-  if (props.getProperty(PROPS.LAST_AUTO_SYNC_DATE) === todayStr) {
-    return;
-  }
+  const alreadyRanToday = props.getProperty(PROPS.LAST_AUTO_SYNC_DATE) === todayStr;
+  let needsUpgradeCatchup = false;
 
-  const dow = getDayOfWeekFromDateStr(todayStr); // 0=Sun..6=Sat
-  const targetMinutes = SCHEDULE_MINUTES[dow];
-  if (typeof targetMinutes !== 'number') {
-    return;
-  }
-
-  const currentMinutes = getMinutesWarsaw(now);
-  if (currentMinutes < targetMinutes) {
-    return;
+  if (alreadyRanToday) {
+    // Allow a single catch-up run after an app upgrade if Vocabulary is still empty
+    const lastVer = props.getProperty(PROPS.LAST_AUTO_SYNC_VERSION) || '';
+    if (lastVer !== APP_VERSION) {
+      try {
+        const ss = SpreadsheetApp.getActiveSpreadsheet();
+        const vocabSheet = ss && ss.getSheetByName(SHEETS.VOCABULARY);
+        if (vocabSheet && vocabSheet.getLastRow() < 2) {
+          needsUpgradeCatchup = true;
+        }
+      } catch (e) {
+        // ignore
+      }
+    }
+    if (!needsUpgradeCatchup) {
+      return;
+    }
+  } else {
+    const dow = getDayOfWeekFromDateStr(todayStr); // 0=Sun..6=Sat
+    const targetMinutes = SCHEDULE_MINUTES[dow];
+    if (typeof targetMinutes !== 'number') {
+      return;
+    }
+    const currentMinutes = getMinutesWarsaw(now);
+    if (currentMinutes < targetMinutes) {
+      return;
+    }
   }
 
   const lock = LockService.getScriptLock();
@@ -403,17 +427,20 @@ function checkScheduleAndSync() {
 
   try {
     // Re-check inside lock to avoid race condition
-    if (props.getProperty(PROPS.LAST_AUTO_SYNC_DATE) === todayStr) {
+    if (!needsUpgradeCatchup && props.getProperty(PROPS.LAST_AUTO_SYNC_DATE) === todayStr) {
+      return;
+    }
+    if (needsUpgradeCatchup && props.getProperty(PROPS.LAST_AUTO_SYNC_VERSION) === APP_VERSION) {
       return;
     }
 
-    logEvent('INFO', 'checkScheduleAndSync', 'Uruchamianie zaplanowanej synchronizacji dziennej', {
+    logEvent('INFO', 'checkScheduleAndSync', needsUpgradeCatchup ? 'Uruchamianie synchronizacji naprawczej po aktualizacji do v' + APP_VERSION : 'Uruchamianie zaplanowanej synchronizacji dziennej', {
       date: todayStr,
-      dow: dow,
-      currentMinutes: currentMinutes,
-      targetMinutes: targetMinutes
+      catchup: needsUpgradeCatchup
     });
 
+    // Mark version first so a failing catchup does not loop every 5 min
+    props.setProperty(PROPS.LAST_AUTO_SYNC_VERSION, APP_VERSION);
     syncDailyLesson(false);
     props.setProperty(PROPS.LAST_AUTO_SYNC_DATE, todayStr);
   } catch (err) {
@@ -452,6 +479,7 @@ function doGet(e) {
         ok: true,
         version: APP_VERSION,
         timezone: TIMEZONE,
+        geminiModel: getActiveGeminiModel(),
         hasGeminiKey: Boolean((props.getProperty(PROPS.GEMINI_API_KEY) || '').trim()),
         foldersReady: areFoldersReady(),
         notabilityFolderName: folderInfo.name,
@@ -626,7 +654,8 @@ function handleTriggerSync(payload) {
       ok: true,
       session: result.session,
       stats: result.stats,
-      recentFiles: result.recentFiles || []
+      recentFiles: result.recentFiles || [],
+      warnings: result.warnings || []
     });
   } catch (err) {
     const isNoKey = err.message && err.message.indexOf('GEMINI_API_KEY') !== -1;
@@ -1206,15 +1235,36 @@ function handleInspectFile(payload) {
 }
 
 /**
- * Generates flashcards strictly from a chosen file and optional user-selected
- * sections/pages/exercises, then builds today's session.
+ * Generates flashcards strictly from one or more chosen files (fileId or fileIds[])
+ * and optional user-selected sections/pages/exercises, then builds today's session.
  */
 function handleGenerateFromFile(payload) {
-  const fileId = String((payload && payload.fileId) || '').trim();
-  if (!fileId) {
+  const fileIds = [];
+  if (payload && Array.isArray(payload.fileIds)) {
+    for (let i = 0; i < payload.fileIds.length; i++) {
+      const fid = String(payload.fileIds[i] || '').trim();
+      if (fid && fileIds.indexOf(fid) === -1) {
+        fileIds.push(fid);
+      }
+    }
+  }
+  const singleFileId = String((payload && payload.fileId) || '').trim();
+  if (singleFileId && fileIds.indexOf(singleFileId) === -1) {
+    fileIds.push(singleFileId);
+  }
+
+  if (fileIds.length === 0) {
     return jsonResponse({
       ok: false,
-      error: 'Brak identyfikatora pliku (fileId).',
+      error: 'Brak identyfikatora pliku (fileId / fileIds).',
+      code: 'ERROR'
+    });
+  }
+
+  if (fileIds.length > 5) {
+    return jsonResponse({
+      ok: false,
+      error: 'Możesz wybrać maksymalnie 5 plików naraz.',
       code: 'ERROR'
     });
   }
@@ -1242,27 +1292,6 @@ function handleGenerateFromFile(payload) {
     const ss = SpreadsheetApp.getActiveSpreadsheet();
     ensureAllSheetsExist(ss);
 
-    const file = DriveApp.getFileById(fileId);
-    if (!file || file.isTrashed()) {
-      return jsonResponse({
-        ok: false,
-        error: 'Plik nie istnieje lub został usunięty z Google Drive.',
-        code: 'ERROR'
-      });
-    }
-
-    const fileName = file.getName();
-    const mimeType = normalizeMimeType(file.getMimeType(), fileName);
-    if (!SUPPORTED_MIME_TYPES[mimeType]) {
-      return jsonResponse({
-        ok: false,
-        error: 'Nieobsługiwany format pliku: ' + mimeType,
-        code: 'ERROR'
-      });
-    }
-
-    const prepared = prepareFilePartsForGemini(file, mimeType);
-
     const selectedSections = Array.isArray(payload.selectedSections)
       ? payload.selectedSections.map(function (s) { return String(s || '').trim(); }).filter(Boolean)
       : [];
@@ -1283,33 +1312,93 @@ function handleGenerateFromFile(payload) {
 
     const todayStr = formatDateWarsaw(new Date());
     const folderLabel = NOTABILITY_FOLDER_NAME;
-    const extraction = extractCardsWithGemini(prepared.parts, fileName, folderLabel, apiKey, scopeInstruction);
-    const extractedTitle = extraction.lessonTitle || stripExtension(fileName);
-    const titleWithScope = shortScopeLabel && extractedTitle.toLowerCase().indexOf(shortScopeLabel.toLowerCase()) === -1
-      ? (extractedTitle + ' — ' + shortScopeLabel)
-      : extractedTitle;
-
     const vocabStore = loadVocabularyStore(ss);
-    const sourceLesson = todayStr + ' ' + folderLabel + ': ' + titleWithScope;
-    const mergedIds = mergeExtractedCards(vocabStore, extraction.cards, sourceLesson, todayStr, fileId);
+    const processedMap = loadProcessedFilesMap(ss);
+
+    const allMergedIds = [];
+    const extractedTitles = [];
+    const fileErrors = [];
+    let totalExtractedCount = 0;
+
+    for (let fIdx = 0; fIdx < fileIds.length; fIdx++) {
+      const fid = fileIds[fIdx];
+      let file;
+      try {
+        file = DriveApp.getFileById(fid);
+        if (!file || file.isTrashed()) {
+          throw new Error('Plik nie istnieje lub został usunięty z Google Drive.');
+        }
+      } catch (openErr) {
+        fileErrors.push(openErr.message);
+        continue;
+      }
+
+      const fileName = file.getName();
+      const mimeType = normalizeMimeType(file.getMimeType(), fileName);
+      if (!SUPPORTED_MIME_TYPES[mimeType]) {
+        fileErrors.push(fileName + ': nieobsługiwany format (' + mimeType + ')');
+        continue;
+      }
+
+      try {
+        const prepared = prepareFilePartsForGemini(file, mimeType);
+        const extraction = extractCardsWithGemini(prepared.parts, fileName, folderLabel, apiKey, scopeInstruction);
+        const extractedTitle = extraction.lessonTitle || stripExtension(fileName);
+        if (extractedTitle && extractedTitles.indexOf(extractedTitle) === -1) {
+          extractedTitles.push(extractedTitle);
+        }
+
+        const titleWithScope = shortScopeLabel && extractedTitle.toLowerCase().indexOf(shortScopeLabel.toLowerCase()) === -1
+          ? (extractedTitle + ' — ' + shortScopeLabel)
+          : extractedTitle;
+
+        const sourceLesson = todayStr + ' ' + folderLabel + ': ' + titleWithScope;
+        const mergedIds = mergeExtractedCards(vocabStore, extraction.cards, sourceLesson, todayStr, fid);
+        totalExtractedCount += extraction.cards.length;
+
+        for (let j = 0; j < mergedIds.length; j++) {
+          if (allMergedIds.indexOf(mergedIds[j]) === -1) {
+            allMergedIds.push(mergedIds[j]);
+          }
+        }
+
+        recordProcessedFile(ss, processedMap, {
+          fileId: fid,
+          fileName: fileName,
+          folder: folderLabel,
+          mimeType: mimeType,
+          lastUpdatedMs: file.getLastUpdated().getTime(),
+          processedAt: getNowIsoWarsaw(),
+          lessonTitle: titleWithScope,
+          cardsExtracted: extraction.cards.length,
+          status: 'OK',
+          notes: (shortScopeLabel ? ('Zakres: ' + shortScopeLabel + ' • ') : '') + 'Zapisano ' + mergedIds.length + ' fiszek (' + prepared.summaryNote + ').'
+        });
+      } catch (fileErr) {
+        fileErrors.push(fileName + ': ' + fileErr.message);
+        logEvent('ERROR', 'generateFromFile', 'Błąd pliku ' + fileName + ': ' + fileErr.message, { fileId: fid });
+      }
+    }
+
+    if (allMergedIds.length === 0) {
+      return jsonResponse({
+        ok: false,
+        error: fileErrors.length > 0
+          ? ('Nie udało się wygenerować fiszek: ' + fileErrors[0])
+          : 'Nie udało się wyodrębnić żadnych fiszek z wybranych plików.',
+        code: 'ERROR'
+      });
+    }
+
     saveVocabularyStore(ss, vocabStore);
 
-    const processedMap = loadProcessedFilesMap(ss);
-    recordProcessedFile(ss, processedMap, {
-      fileId: fileId,
-      fileName: fileName,
-      folder: folderLabel,
-      mimeType: mimeType,
-      lastUpdatedMs: file.getLastUpdated().getTime(),
-      processedAt: getNowIsoWarsaw(),
-      lessonTitle: titleWithScope,
-      cardsExtracted: extraction.cards.length,
-      status: 'OK',
-      notes: (shortScopeLabel ? ('Zakres: ' + shortScopeLabel + ' • ') : '') + 'Zapisano ' + mergedIds.length + ' fiszek (' + prepared.summaryNote + ').'
-    });
+    const combinedBaseTitle = extractedTitles.slice(0, 2).join(' & ') || 'Wybrana powtórka';
+    const finalTitle = shortScopeLabel && combinedBaseTitle.toLowerCase().indexOf(shortScopeLabel.toLowerCase()) === -1
+      ? (combinedBaseTitle + ' — ' + shortScopeLabel)
+      : combinedBaseTitle;
 
-    setConfigValue('lastLessonTitle', titleWithScope, 'Ostatni przeanalizowany temat lekcji');
-    const session = buildAndSaveDailySession(ss, mergedIds, titleWithScope, todayStr, {
+    setConfigValue('lastLessonTitle', finalTitle, 'Ostatni przeanalizowany temat lekcji');
+    const session = buildAndSaveDailySession(ss, allMergedIds, finalTitle, todayStr, {
       onlyNew: !includeReview
     });
 
@@ -1317,19 +1406,20 @@ function handleGenerateFromFile(payload) {
     props.setProperty(PROPS.LAST_SYNC_AT, syncTimestamp);
     setConfigValue('lastSyncAt', syncTimestamp, 'Czas ostatniej synchronizacji');
 
-    logEvent('INFO', 'generateFromFile', 'Wygenerowano powtórkę z wybranego zakresu pliku: ' + fileName, {
-      fileId: fileId,
-      sourceType: prepared.summaryNote,
-      scope: scopeInstruction || '(cały plik)',
+    logEvent('INFO', 'generateFromFile', 'Wygenerowano powtórkę z wybranych plików (' + fileIds.length + ')', {
+      fileIds: fileIds,
+      scope: scopeInstruction || '(cały materiał)',
       includeReview: includeReview,
-      cardsExtracted: extraction.cards.length,
-      sessionTotal: session.cards.length
+      cardsExtracted: totalExtractedCount,
+      sessionTotal: session.cards.length,
+      warnings: fileErrors.length
     });
 
     return jsonResponse({
       ok: true,
-      extractedCount: extraction.cards.length,
-      scopeLabel: shortScopeLabel || 'cały plik',
+      extractedCount: totalExtractedCount,
+      scopeLabel: shortScopeLabel || (fileIds.length > 1 ? (fileIds.length + ' pliki') : 'cały plik'),
+      warnings: fileErrors,
       session: session,
       stats: getStats(),
       recentFiles: loadRecentSources(ss, 15)
@@ -1355,7 +1445,7 @@ function handleGenerateFromFile(payload) {
  * deduplicates into Vocabulary, and builds DailySession.
  *
  * @param {boolean} force - If true, re-processes the newest recent files.
- * @returns {{ session: Object, stats: Object }}
+ * @returns {{ session: Object, stats: Object, recentFiles: Array, warnings: Array }}
  */
 function syncDailyLesson(force) {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -1373,6 +1463,7 @@ function syncDailyLesson(force) {
   const newLessonCardIds = [];
   const lessonTitles = [];
   const sourceFoldersUsed = {};
+  const fileErrors = [];
 
   if (candidates.length > 0) {
     if (!apiKey) {
@@ -1418,11 +1509,13 @@ function syncDailyLesson(force) {
           notes: 'Zapisano/zaktualizowano ' + mergedIds.length + ' fiszek (' + prepared.summaryNote + ').'
         });
       } catch (fileErr) {
-        logEvent('ERROR', 'syncDailyLesson', 'Błąd przetwarzania pliku ' + fileName + ': ' + fileErr.message, {
+        const errMsg = String(fileErr.message || 'Nieznany błąd');
+        fileErrors.push(fileName + ': ' + errMsg);
+        logEvent('ERROR', 'syncDailyLesson', 'Błąd przetwarzania pliku ' + fileName + ': ' + errMsg, {
           fileId: fileId,
           folder: item.folderName
         });
-        const isTooLarge = String(fileErr.message || '').indexOf('przekracza limit') !== -1;
+        const isTooLarge = errMsg.indexOf('przekracza limit') !== -1;
         recordProcessedFile(ss, processedMap, {
           fileId: fileId,
           fileName: fileName,
@@ -1433,12 +1526,16 @@ function syncDailyLesson(force) {
           lessonTitle: '',
           cardsExtracted: 0,
           status: isTooLarge ? 'SKIPPED_TOO_LARGE' : 'ERROR',
-          notes: String(fileErr.message || 'Nieznany błąd').substring(0, 300)
+          notes: errMsg.substring(0, 300)
         });
       }
     }
 
-    saveVocabularyStore(ss, vocabStore);
+    if (newLessonCardIds.length > 0) {
+      saveVocabularyStore(ss, vocabStore);
+    } else if (fileErrors.length > 0) {
+      throw new Error('Nie udało się przetworzyć nowych plików (' + fileErrors.length + '): ' + fileErrors[0]);
+    }
   }
 
   // Compose combined lesson title
@@ -1461,13 +1558,15 @@ function syncDailyLesson(force) {
     filesProcessed: candidates.length,
     newLessonCards: newLessonCardIds.length,
     sessionMode: session.mode,
-    sessionTotal: session.cards.length
+    sessionTotal: session.cards.length,
+    warnings: fileErrors.length
   });
 
   return {
     session: session,
     stats: getStats(),
-    recentFiles: loadRecentSources(ss, 15)
+    recentFiles: loadRecentSources(ss, 15),
+    warnings: fileErrors
   };
 }
 
@@ -1567,15 +1666,149 @@ function collectFilesToProcess(folders, processedMap, force, vocabIsEmpty) {
  * ========================================================================== */
 
 /**
+ * Returns the active Gemini model from Script Properties, automatically migrating
+ * away from deprecated models (like gemini-2.5-flash) to DEFAULT_GEMINI_MODEL.
+ */
+function getActiveGeminiModel() {
+  const props = PropertiesService.getScriptProperties();
+  let model = String(props.getProperty(PROPS.GEMINI_MODEL) || '').trim();
+  if (!model || DEPRECATED_GEMINI_MODELS[model]) {
+    model = DEFAULT_GEMINI_MODEL;
+    props.setProperty(PROPS.GEMINI_MODEL, model);
+  }
+  return model;
+}
+
+/**
+ * Queries Gemini's /v1beta/models endpoint to dynamically discover an active Flash
+ * model supporting generateContent if the configured model returns HTTP 404.
+ */
+function discoverAvailableGeminiModel(apiKey, failedModel) {
+  const url = 'https://generativelanguage.googleapis.com/v1beta/models?pageSize=100';
+  const resp = UrlFetchApp.fetch(url, {
+    method: 'get',
+    headers: { 'x-goog-api-key': apiKey },
+    muteHttpExceptions: true
+  });
+  if (resp.getResponseCode() < 200 || resp.getResponseCode() >= 300) {
+    return '';
+  }
+
+  const data = JSON.parse(resp.getContentText());
+  const models = Array.isArray(data && data.models) ? data.models : [];
+  const candidates = [];
+
+  for (let i = 0; i < models.length; i++) {
+    const m = models[i];
+    const methods = Array.isArray(m.supportedGenerationMethods) ? m.supportedGenerationMethods : [];
+    if (methods.indexOf('generateContent') === -1) continue;
+
+    const shortName = String(m.name || '').replace(/^models\//, '').trim();
+    if (!shortName || shortName === failedModel || DEPRECATED_GEMINI_MODELS[shortName]) continue;
+    const lower = shortName.toLowerCase();
+    if (lower.indexOf('gemini') === -1) continue;
+    if (
+      lower.indexOf('embedding') !== -1 ||
+      lower.indexOf('tts') !== -1 ||
+      lower.indexOf('image') !== -1 ||
+      lower.indexOf('audio') !== -1 ||
+      lower.indexOf('live') !== -1 ||
+      lower.indexOf('vision') !== -1
+    ) {
+      continue;
+    }
+
+    // Rank: prefer flash-lite / flash, higher version numbers first, non-exp/non-preview slightly preferred unless newer
+    let score = 0;
+    if (lower.indexOf('flash-lite') !== -1) score += 300;
+    else if (lower.indexOf('flash') !== -1) score += 200;
+    else score += 50;
+
+    const verMatch = lower.match(/gemini-(\d+(?:\.\d+)?)/);
+    if (verMatch) {
+      score += Math.round(parseFloat(verMatch[1]) * 100);
+    }
+    if (lower.indexOf('preview') === -1 && lower.indexOf('exp') === -1) {
+      score += 20;
+    }
+
+    candidates.push({ name: shortName, score: score });
+  }
+
+  if (candidates.length === 0) return '';
+  candidates.sort(function (a, b) { return b.score - a.score; });
+  return candidates[0].name;
+}
+
+/**
+ * Calls Gemini generateContent with automatic model migration and 404 fallback.
+ */
+function callGeminiGenerateContent(apiKey, requestPayload, fileName) {
+  const props = PropertiesService.getScriptProperties();
+  let model = getActiveGeminiModel();
+  const tried = {};
+
+  for (let attempt = 0; attempt < 3; attempt++) {
+    tried[model] = true;
+    const url = 'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent';
+
+    const response = UrlFetchApp.fetch(url, {
+      method: 'post',
+      contentType: 'application/json',
+      headers: {
+        'x-goog-api-key': apiKey
+      },
+      payload: JSON.stringify(requestPayload),
+      muteHttpExceptions: true
+    });
+
+    const code = response.getResponseCode();
+    const bodyText = response.getContentText();
+
+    if (code >= 200 && code < 300) {
+      const parsedResponse = JSON.parse(bodyText);
+      const candidate = parsedResponse && parsedResponse.candidates && parsedResponse.candidates[0];
+      const partText = candidate && candidate.content && candidate.content.parts && candidate.content.parts[0] && candidate.content.parts[0].text;
+      if (!partText) {
+        throw new Error('Gemini API nie zwróciło treści tekstowej dla pliku ' + fileName);
+      }
+      return partText;
+    }
+
+    // If model deprecated/not found (404), auto-discover a working model and retry once
+    if (code === 404 && attempt < 2) {
+      // First check if error message itself recommends a specific model (e.g. models/gemini-3.5-flash-lite)
+      let nextModel = '';
+      const recMatch = bodyText.match(/use\s+models\/([a-zA-Z0-9._-]+)/i);
+      if (recMatch && recMatch[1] && !tried[recMatch[1]]) {
+        nextModel = recMatch[1];
+      }
+      if (!nextModel) {
+        const discovered = discoverAvailableGeminiModel(apiKey, model);
+        if (discovered && !tried[discovered]) {
+          nextModel = discovered;
+        }
+      }
+      if (nextModel) {
+        logEvent('WARN', 'callGeminiGenerateContent', 'Przełączono model Gemini z ' + model + ' na ' + nextModel);
+        model = nextModel;
+        props.setProperty(PROPS.GEMINI_MODEL, nextModel);
+        continue;
+      }
+    }
+
+    throw new Error('Gemini API (' + model + ') zwróciło błąd HTTP ' + code + ': ' + bodyText.substring(0, 300));
+  }
+
+  throw new Error('Nie udało się wywołać Gemini API dla pliku ' + fileName);
+}
+
+/**
  * Sends prepared multimodal parts (PDF, Notability .ntb contents, or images)
  * to Gemini API and returns structured German lesson cards.
  * Optional scopeInstruction restricts extraction to user-selected pages/sections.
  */
 function extractCardsWithGemini(mediaParts, fileName, folderName, apiKey, scopeInstruction) {
-  const props = PropertiesService.getScriptProperties();
-  const model = (props.getProperty(PROPS.GEMINI_MODEL) || DEFAULT_GEMINI_MODEL).trim();
-  const url = 'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent';
-
   const promptLines = [
     'Jesteś ekspertem języka niemieckiego pomagającym polskiemu uczniowi w powtórce materiału z lekcji niemieckiego.',
     'Przeanalizuj załączone notatki z lekcji (plik: "' + fileName + '", źródło: ' + folderName + ').',
@@ -1673,31 +1906,7 @@ function extractCardsWithGemini(mediaParts, fileName, folderName, apiKey, scopeI
     }
   };
 
-  const response = UrlFetchApp.fetch(url, {
-    method: 'post',
-    contentType: 'application/json',
-    headers: {
-      'x-goog-api-key': apiKey
-    },
-    payload: JSON.stringify(requestPayload),
-    muteHttpExceptions: true
-  });
-
-  const code = response.getResponseCode();
-  const bodyText = response.getContentText();
-
-  if (code < 200 || code >= 300) {
-    throw new Error('Gemini API zwróciło błąd HTTP ' + code + ': ' + bodyText.substring(0, 300));
-  }
-
-  const parsedResponse = JSON.parse(bodyText);
-  const candidate = parsedResponse && parsedResponse.candidates && parsedResponse.candidates[0];
-  const partText = candidate && candidate.content && candidate.content.parts && candidate.content.parts[0] && candidate.content.parts[0].text;
-
-  if (!partText) {
-    throw new Error('Gemini API nie zwróciło treści tekstowej dla pliku ' + fileName);
-  }
-
+  const partText = callGeminiGenerateContent(apiKey, requestPayload, fileName);
   const cleanedJson = stripMarkdownCodeFences(partText);
   const extracted = JSON.parse(cleanedJson);
 
@@ -1721,10 +1930,6 @@ function extractCardsWithGemini(mediaParts, fileName, folderName, apiKey, scopeI
  * lightweight list of sections/pages/exercises so the user can choose which part to study.
  */
 function inspectFileWithGemini(mediaParts, fileName, apiKey) {
-  const props = PropertiesService.getScriptProperties();
-  const model = (props.getProperty(PROPS.GEMINI_MODEL) || DEFAULT_GEMINI_MODEL).trim();
-  const url = 'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent';
-
   const prompt = [
     'Przejrzyj załączony plik z materiałami do nauki języka niemieckiego (plik: "' + fileName + '").',
     'To często zeskanowany cały rozdział, zestaw kart pracy lub notatka z Notability (PDF lub .ntb), z której uczeń przerabiał tylko fragment.',
@@ -1777,30 +1982,7 @@ function inspectFileWithGemini(mediaParts, fileName, apiKey) {
     }
   };
 
-  const response = UrlFetchApp.fetch(url, {
-    method: 'post',
-    contentType: 'application/json',
-    headers: {
-      'x-goog-api-key': apiKey
-    },
-    payload: JSON.stringify(requestPayload),
-    muteHttpExceptions: true
-  });
-
-  const code = response.getResponseCode();
-  const bodyText = response.getContentText();
-  if (code < 200 || code >= 300) {
-    throw new Error('Gemini API zwróciło błąd HTTP ' + code + ': ' + bodyText.substring(0, 300));
-  }
-
-  const parsedResponse = JSON.parse(bodyText);
-  const candidate = parsedResponse && parsedResponse.candidates && parsedResponse.candidates[0];
-  const partText = candidate && candidate.content && candidate.content.parts && candidate.content.parts[0] && candidate.content.parts[0].text;
-
-  if (!partText) {
-    throw new Error('Gemini API nie zwróciło spisu sekcji dla pliku ' + fileName);
-  }
-
+  const partText = callGeminiGenerateContent(apiKey, requestPayload, fileName);
   const cleanedJson = stripMarkdownCodeFences(partText);
   const parsed = JSON.parse(cleanedJson);
   const rawSections = Array.isArray(parsed.sections) ? parsed.sections : [];

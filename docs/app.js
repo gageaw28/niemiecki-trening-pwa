@@ -422,6 +422,7 @@
     scopeFile: null,
     scopeSections: [],
     selectedSectionIds: new Set(),
+    selectedDriveFileIds: new Set(),
 
     // Quiz state
     quizCards: [],
@@ -552,6 +553,8 @@
     materialPickerSection: $('material-picker-section'),
     driveFolderSubtitle: $('drive-folder-subtitle'),
     btnRefreshDriveFiles: $('btn-refresh-drive-files'),
+    multiFileBar: $('multi-file-bar'),
+    btnGenerateMultiFiles: $('btn-generate-multi-files'),
     driveFilesStatus: $('drive-files-status'),
     driveFilesList: $('drive-files-list'),
     driveFilesEmptyMsg: $('drive-files-empty-msg'),
@@ -1830,12 +1833,12 @@
 
     try {
       const data = await apiGet('health');
-      const geminiInfo = data.hasGeminiKey ? 'OK' : 'BRAK klucza';
+      const geminiInfo = data.hasGeminiKey ? (data.geminiModel ? `OK (${data.geminiModel})` : 'OK') : 'BRAK klucza';
       const foldersInfo = data.foldersReady ? 'OK' : 'do utworzenia';
       const folderName = data.notabilityFolderName ? ` • Folder: ${data.notabilityFolderName}` : '';
       setStatusBox(
         dom.healthStatus,
-        `Połączono! Wersja: ${data.version || '1.2'} • Strefa: ${data.timezone || 'Europe/Warsaw'} • Gemini API: ${geminiInfo} • Foldery Drive: ${foldersInfo}${folderName}`,
+        `Połączono! Wersja: ${data.version || '1.4'} • Strefa: ${data.timezone || 'Europe/Warsaw'} • Gemini: ${geminiInfo} • Foldery Drive: ${foldersInfo}${folderName}`,
         'ok'
       );
       fetchDriveFiles(true);
@@ -1879,7 +1882,7 @@
     dom.btnTriggerSync.disabled = true;
     const origText = dom.btnTriggerSync.textContent;
     dom.btnTriggerSync.textContent = 'Synchronizuję z Google Drive...';
-    setStatusBox(dom.syncStatus, 'Skanuję folder Notability/Niemiecki oraz Zeszyt i generuję fiszki (może potrwać 10–25 s)...', '');
+    setStatusBox(dom.syncStatus, 'Skanuję folder Notability/Niemiecki oraz Zeszyt i generuję fiszki (może potrwać 10–30 s)...', '');
 
     try {
       await flushReviewQueue(true);
@@ -1888,12 +1891,15 @@
       fetchDriveFiles(true);
       const s = data.session || {};
       const total = Array.isArray(s.cards) ? s.cards.length : 0;
+      const warnNote = Array.isArray(data.warnings) && data.warnings.length > 0
+        ? ` Uwagi (${data.warnings.length}): ${data.warnings[0]}`
+        : '';
       setStatusBox(
         dom.syncStatus,
-        `Zsynchronizowano! Lekcja: „${s.lessonTitle || 'Dzisiaj'}” — ${total} kart (Nowe: ${s.newCount || 0}, Powtórka: ${s.reviewCount || 0}).`,
-        'ok'
+        `Zsynchronizowano! Lekcja: „${s.lessonTitle || 'Dzisiaj'}” — ${total} kart (Nowe: ${s.newCount || 0}, Powtórka: ${s.reviewCount || 0}).${warnNote}`,
+        total > 0 ? 'ok' : ''
       );
-      showToast(`Nowa sesja gotowa (${total} kart)!`);
+      showToast(total > 0 ? `Nowa sesja gotowa (${total} kart)!` : 'Brak nowych plików do przetworzenia.');
     } catch (err) {
       setStatusBox(dom.syncStatus, `Błąd synchronizacji: ${err.message}`, 'err');
     } finally {
@@ -2247,11 +2253,81 @@
     }
   }
 
+  function updateMultiFileBar() {
+    if (!dom.multiFileBar || !dom.btnGenerateMultiFiles) return;
+    const count = state.selectedDriveFileIds.size;
+    if (count > 0) {
+      dom.multiFileBar.classList.remove('is-hidden');
+      dom.btnGenerateMultiFiles.textContent = count === 1
+        ? 'Wygeneruj powtórkę z 1 zaznaczonego pliku'
+        : `Wygeneruj wspólną powtórkę z ${count} wybranych plików`;
+    } else {
+      dom.multiFileBar.classList.add('is-hidden');
+    }
+  }
+
+  async function generateFromSelectedDriveFiles() {
+    const fileIds = Array.from(state.selectedDriveFileIds);
+    if (fileIds.length === 0) return;
+
+    if (fileIds.length > 5) {
+      setStatusBox(dom.driveFilesStatus, 'Możesz wybrać maksymalnie 5 plików naraz.', 'err');
+      return;
+    }
+
+    if (state.isDemo || !isApiConfigured()) {
+      loadDemoSession();
+      state.selectedDriveFileIds.clear();
+      updateMultiFileBar();
+      switchTab('flashcards');
+      return;
+    }
+
+    dom.btnGenerateMultiFiles.disabled = true;
+    const prevText = dom.btnGenerateMultiFiles.textContent;
+    dom.btnGenerateMultiFiles.textContent = `Generuję fiszki z ${fileIds.length} plików...`;
+    setStatusBox(
+      dom.driveFilesStatus,
+      `Analizuję ${fileIds.length} wybrane pliki w Gemini i tworzę wspólną sesję powtórkową (15–45 s)...`,
+      ''
+    );
+
+    try {
+      await flushReviewQueue(true);
+      const data = await apiPost('generateFromFile', {
+        fileIds,
+        includeReview: false
+      });
+
+      state.selectedDriveFileIds.clear();
+      updateMultiFileBar();
+      applySessionData(data.session, data.stats, false, data.recentFiles);
+      fetchDriveFiles(true);
+      switchTab('flashcards');
+
+      const total = (data.session && Array.isArray(data.session.cards)) ? data.session.cards.length : 0;
+      const warn = Array.isArray(data.warnings) && data.warnings.length > 0 ? ` (uwagi: ${data.warnings.length})` : '';
+      showToast(`Gotowa powtórka z ${fileIds.length} plików (${total} kart)${warn}!`);
+    } catch (err) {
+      setStatusBox(dom.driveFilesStatus, `Błąd generowania powtórki: ${err.message}`, 'err');
+    } finally {
+      dom.btnGenerateMultiFiles.disabled = false;
+      dom.btnGenerateMultiFiles.textContent = prevText;
+      updateMultiFileBar();
+    }
+  }
+
   function renderDriveFilesList() {
     if (!dom.driveFilesList || !dom.driveFilesEmptyMsg) return;
     dom.driveFilesList.textContent = '';
 
     const files = Array.isArray(state.driveFiles) ? state.driveFiles : [];
+    const validIds = new Set(files.map((f) => f.fileId));
+    Array.from(state.selectedDriveFileIds).forEach((id) => {
+      if (!validIds.has(id)) state.selectedDriveFileIds.delete(id);
+    });
+    updateMultiFileBar();
+
     if (files.length === 0) {
       dom.driveFilesEmptyMsg.classList.remove('is-hidden');
       return;
@@ -2260,6 +2336,37 @@
     dom.driveFilesEmptyMsg.classList.add('is-hidden');
 
     files.forEach((f) => {
+      const lowerFileName = String(f.fileName || '').toLowerCase();
+      const isNtb = Boolean(f.isNtb) || lowerFileName.endsWith('.ntb');
+      const isPdf = Boolean(f.isPdf) || lowerFileName.endsWith('.pdf');
+      const limitMb = isNtb ? 25 : 15;
+
+      const row = document.createElement('div');
+      row.className = 'drive-file-row';
+
+      const checkLabel = document.createElement('label');
+      checkLabel.className = 'drive-file-check-wrap';
+      checkLabel.title = 'Zaznacz do wspólnej powtórki z wielu plików';
+
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.disabled = Boolean(f.tooLarge);
+      cb.checked = state.selectedDriveFileIds.has(f.fileId);
+      cb.addEventListener('change', () => {
+        if (cb.checked) {
+          if (state.selectedDriveFileIds.size >= 5) {
+            cb.checked = false;
+            showToast('Możesz zaznaczyć maksymalnie 5 plików naraz.');
+            return;
+          }
+          state.selectedDriveFileIds.add(f.fileId);
+        } else {
+          state.selectedDriveFileIds.delete(f.fileId);
+        }
+        updateMultiFileBar();
+      });
+      checkLabel.appendChild(cb);
+
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'drive-file-item' + (f.tooLarge ? ' is-too-large' : '');
@@ -2267,9 +2374,6 @@
       const main = document.createElement('div');
       main.className = 'source-item-main';
 
-      const lowerFileName = String(f.fileName || '').toLowerCase();
-      const isNtb = Boolean(f.isNtb) || lowerFileName.endsWith('.ntb');
-      const isPdf = Boolean(f.isPdf) || lowerFileName.endsWith('.pdf');
       const icon = isNtb ? '📓' : (isPdf ? '📄' : '🖼️');
       const title = document.createElement('span');
       title.className = 'source-item-title';
@@ -2289,10 +2393,9 @@
       main.appendChild(meta);
       btn.appendChild(main);
 
-      const limitMb = isNtb ? 25 : 15;
       const badge = document.createElement('span');
       badge.className = 'drive-file-badge' + (f.tooLarge ? ' is-warn' : '');
-      badge.textContent = f.tooLarge ? `>${limitMb} MB` : 'Wybierz zakres';
+      badge.textContent = f.tooLarge ? `>${limitMb} MB` : 'Zakres';
       btn.appendChild(badge);
 
       btn.addEventListener('click', () => {
@@ -2303,7 +2406,9 @@
         openScopeModal(f);
       });
 
-      dom.driveFilesList.appendChild(btn);
+      row.appendChild(checkLabel);
+      row.appendChild(btn);
+      dom.driveFilesList.appendChild(row);
     });
   }
 
@@ -2717,6 +2822,9 @@
     // Scanned PDF Scope Picker Modal
     if (dom.btnRefreshDriveFiles) {
       dom.btnRefreshDriveFiles.addEventListener('click', () => fetchDriveFiles(false));
+    }
+    if (dom.btnGenerateMultiFiles) {
+      dom.btnGenerateMultiFiles.addEventListener('click', generateFromSelectedDriveFiles);
     }
     if (dom.btnCloseScopeModal) {
       dom.btnCloseScopeModal.addEventListener('click', closeScopeModal);
