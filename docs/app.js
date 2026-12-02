@@ -2267,7 +2267,10 @@
       const main = document.createElement('div');
       main.className = 'source-item-main';
 
-      const icon = f.isPdf || String(f.fileName || '').toLowerCase().endsWith('.pdf') ? '📄' : '🖼️';
+      const lowerFileName = String(f.fileName || '').toLowerCase();
+      const isNtb = Boolean(f.isNtb) || lowerFileName.endsWith('.ntb');
+      const isPdf = Boolean(f.isPdf) || lowerFileName.endsWith('.pdf');
+      const icon = isNtb ? '📓' : (isPdf ? '📄' : '🖼️');
       const title = document.createElement('span');
       title.className = 'source-item-title';
       title.textContent = `${icon} ${f.fileName || 'Plik'}`;
@@ -2286,14 +2289,15 @@
       main.appendChild(meta);
       btn.appendChild(main);
 
+      const limitMb = isNtb ? 25 : 15;
       const badge = document.createElement('span');
       badge.className = 'drive-file-badge' + (f.tooLarge ? ' is-warn' : '');
-      badge.textContent = f.tooLarge ? '>15 MB' : 'Wybierz zakres';
+      badge.textContent = f.tooLarge ? `>${limitMb} MB` : 'Wybierz zakres';
       btn.appendChild(badge);
 
       btn.addEventListener('click', () => {
         if (f.tooLarge) {
-          showToast('Plik przekracza 15 MB — skompresuj lub podziel PDF przed analizą.');
+          showToast(`Plik przekracza ${limitMb} MB — wyeksportuj mniejszy fragment jako PDF.`);
           return;
         }
         openScopeModal(f);

@@ -1,5 +1,5 @@
 /* Service Worker — Nauka Niemieckiego PWA */
-const CACHE_NAME = 'niemiecki-pwa-v3';
+const CACHE_NAME = 'niemiecki-pwa-v4';
 const APP_SHELL = [
   './',
   './index.html',

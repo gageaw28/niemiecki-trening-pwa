@@ -16,13 +16,16 @@
  * CONSTANTS & CONFIGURATION
  * ========================================================================== */
 
-const APP_VERSION = '1.2.0';
+const APP_VERSION = '1.3.0';
 const TIMEZONE = 'Europe/Warsaw';
 const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
 
 const DAILY_TARGET_CARDS = 20;
 const NEW_CARD_RATIO = 0.7;
 const MAX_INLINE_BYTES = 15 * 1024 * 1024; // 15 MB raw -> ~20 MB base64 (safe for GAS + Gemini inlineData)
+const MAX_NTB_BYTES = 25 * 1024 * 1024;    // 25 MB max .ntb zip archive (embedded PDF still checked vs MAX_INLINE_BYTES)
+const AUTO_SYNC_MAX_FILES = 3;             // Cap per auto-sync run to avoid GAS 6-min timeout
+const AUTO_SYNC_LOOKBACK_DAYS = 7;         // Only auto-sync files updated within the last 7 days
 const MAX_LOG_ROWS = 500;
 
 const ROOT_FOLDER_NAME = 'Nauka Niemieckiego';
@@ -72,6 +75,7 @@ const SCHEDULE_MINUTES = {
 
 const SUPPORTED_MIME_TYPES = {
   'application/pdf': true,
+  'application/x-notability': true,
   'image/jpeg': true,
   'image/jpg': true,
   'image/png': true,
@@ -879,8 +883,8 @@ function handleDeleteCard(payload) {
 }
 
 /**
- * Lists available PDF & image files from Notability/Niemiecki and Zeszyt folders
- * so the user can pick a specific file (and pages/sections inside a scanned PDF).
+ * Lists available PDF, Notability (.ntb), and image files from Notability/Niemiecki
+ * and Zeszyt folders so the user can pick any file (and pages/sections inside it).
  */
 function handleListDriveFiles() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -908,6 +912,8 @@ function handleListDriveFiles() {
 
       const fileId = file.getId();
       const sizeBytes = file.getSize();
+      const isNtb = mimeType === 'application/x-notability';
+      const maxAllowed = isNtb ? MAX_NTB_BYTES : MAX_INLINE_BYTES;
       const lastUpdated = file.getLastUpdated();
       const lastUpdatedMs = lastUpdated ? lastUpdated.getTime() : 0;
       const pf = processedMap[fileId] || null;
@@ -918,8 +924,9 @@ function handleListDriveFiles() {
         folder: target.folderName,
         mimeType: mimeType,
         isPdf: mimeType === 'application/pdf',
+        isNtb: isNtb,
         sizeBytes: sizeBytes,
-        tooLarge: sizeBytes > MAX_INLINE_BYTES,
+        tooLarge: sizeBytes > maxAllowed,
         lastUpdatedMs: lastUpdatedMs,
         lastUpdated: lastUpdated ? Utilities.formatDate(lastUpdated, TIMEZONE, "yyyy-MM-dd'T'HH:mm:ssZ").replace(/([+-]\d{2})(\d{2})$/, '$1:$2') : '',
         fileUrl: buildDriveFileUrl(fileId),
@@ -940,13 +947,188 @@ function handleListDriveFiles() {
     ok: true,
     notabilityFolderName: folders.notability.getName(),
     notabilityFolderUrl: folders.notability.getUrl(),
-    files: files.slice(0, 40)
+    files: files.slice(0, 50)
   });
 }
 
 /**
- * Inspects a Drive PDF/image via Gemini to list its sections/pages/exercises
- * so the user can choose which part of a scanned PDF they covered in class.
+ * Prepares Gemini multimodal parts for a PDF, image, or Notability (.ntb) archive.
+ * For .ntb files, extracts embedded PDFs (assets/*.pdf), embedded images, page-1
+ * thumbnail.png (with handwriting/annotations), and typed text from TextIndex.fb.
+ */
+function prepareFilePartsForGemini(file, mimeType) {
+  const fileName = file.getName();
+  const rawSize = file.getSize();
+
+  if (rawSize === 0) {
+    throw new Error('Plik "' + fileName + '" jest pusty (0 bajtów).');
+  }
+
+  if (mimeType !== 'application/x-notability') {
+    if (rawSize > MAX_INLINE_BYTES) {
+      throw new Error('Plik "' + fileName + '" ma ' + Math.round(rawSize / 1024 / 1024) + ' MB i przekracza limit 15 MB.');
+    }
+    const bytes = file.getBlob().getBytes();
+    if (bytes.length === 0) {
+      throw new Error('Plik "' + fileName + '" jest pusty (0 bajtów).');
+    }
+    return {
+      parts: [
+        {
+          inlineData: {
+            mimeType: mimeType,
+            data: Utilities.base64Encode(bytes)
+          }
+        }
+      ],
+      totalBytes: bytes.length,
+      summaryNote: mimeType
+    };
+  }
+
+  // Handle Notability (.ntb) ZIP archive
+  if (rawSize > MAX_NTB_BYTES) {
+    throw new Error('Plik Notability "' + fileName + '" ma ' + Math.round(rawSize / 1024 / 1024) + ' MB i przekracza limit 25 MB. Wyeksportuj wybrany fragment jako PDF.');
+  }
+
+  const zipBlob = file.getBlob().setContentType('application/zip');
+  let entries;
+  try {
+    entries = Utilities.unzip(zipBlob);
+  } catch (zipErr) {
+    throw new Error('Nie udało się rozpakować notatki Notability "' + fileName + '": ' + zipErr.message);
+  }
+
+  const pdfBlobs = [];
+  const assetImageBlobs = [];
+  let thumbnailBlob = null;
+  let extractedTextSnippets = [];
+
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    const entryName = String(entry.getName() || '');
+    const lowerEntry = entryName.toLowerCase();
+
+    if (lowerEntry.endsWith('.pdf')) {
+      pdfBlobs.push(entry);
+    } else if (lowerEntry === 'thumbnail.png' || lowerEntry.endsWith('/thumbnail.png')) {
+      thumbnailBlob = entry;
+    } else if (
+      lowerEntry.indexOf('assets/') !== -1 &&
+      (lowerEntry.endsWith('.jpg') || lowerEntry.endsWith('.jpeg') || lowerEntry.endsWith('.png') || lowerEntry.endsWith('.webp'))
+    ) {
+      assetImageBlobs.push(entry);
+    } else if (lowerEntry.endsWith('textindex.fb')) {
+      const txt = extractReadableStringsFromBinary(entry.getBytes());
+      if (txt) {
+        extractedTextSnippets.push(txt);
+      }
+    }
+  }
+
+  const parts = [];
+  let totalBytes = 0;
+  const notePieces = [];
+
+  // 1. Prefer embedded PDFs inside assets/ (e.g. scanned worksheets/texts like die Welle.ntb)
+  pdfBlobs.sort(function (a, b) {
+    return b.getBytes().length - a.getBytes().length;
+  });
+  for (let i = 0; i < pdfBlobs.length; i++) {
+    const pdfBytes = pdfBlobs[i].getBytes();
+    if (pdfBytes.length === 0) continue;
+    if (pdfBytes.length > MAX_INLINE_BYTES) {
+      throw new Error('Wewnętrzny PDF w "' + fileName + '" ma ' + Math.round(pdfBytes.length / 1024 / 1024) + ' MB (limit 15 MB).');
+    }
+    if (totalBytes + pdfBytes.length <= MAX_INLINE_BYTES) {
+      parts.push({
+        inlineData: {
+          mimeType: 'application/pdf',
+          data: Utilities.base64Encode(pdfBytes)
+        }
+      });
+      totalBytes += pdfBytes.length;
+      notePieces.push('PDF z .ntb');
+    }
+  }
+
+  // 2. Include embedded asset images if any (up to 6 images within size budget)
+  for (let i = 0; i < assetImageBlobs.length && i < 6; i++) {
+    const imgBlob = assetImageBlobs[i];
+    const imgBytes = imgBlob.getBytes();
+    if (imgBytes.length < 2048) continue;
+    if (totalBytes + imgBytes.length <= MAX_INLINE_BYTES) {
+      const imgMime = normalizeMimeType(imgBlob.getContentType(), imgBlob.getName()) || 'image/jpeg';
+      parts.push({
+        inlineData: {
+          mimeType: imgMime,
+          data: Utilities.base64Encode(imgBytes)
+        }
+      });
+      totalBytes += imgBytes.length;
+      notePieces.push('obrazy z .ntb');
+    }
+  }
+
+  // 3. Include high-res thumbnail.png (shows page 1 + handwritten notes/annotations)
+  if (thumbnailBlob) {
+    const thumbBytes = thumbnailBlob.getBytes();
+    if (thumbBytes.length > 0 && totalBytes + thumbBytes.length <= MAX_INLINE_BYTES) {
+      parts.push({
+        inlineData: {
+          mimeType: 'image/png',
+          data: Utilities.base64Encode(thumbBytes)
+        }
+      });
+      totalBytes += thumbBytes.length;
+      notePieces.push('podgląd notatki');
+    }
+  }
+
+  // 4. Include typed text index if present in .ntb
+  if (extractedTextSnippets.length > 0) {
+    parts.push({
+      text: 'Dodatkowy tekst wpisany klawiaturą w notatce Notability:\n' + extractedTextSnippets.join('\n').substring(0, 8000)
+    });
+    notePieces.push('tekst z .ntb');
+  }
+
+  if (parts.length === 0) {
+    throw new Error('Notatka "' + fileName + '" (.ntb) nie zawiera odczytywalnego PDF ani podglądu. Zmień w Notability Auto-Backup na PDF.');
+  }
+
+  return {
+    parts: parts,
+    totalBytes: totalBytes,
+    summaryNote: notePieces.join(' + ')
+  };
+}
+
+/**
+ * Extracts readable UTF-8 text chunks from a Notability TextIndex.fb binary buffer.
+ */
+function extractReadableStringsFromBinary(bytes) {
+  if (!bytes || bytes.length === 0) return '';
+  try {
+    const raw = Utilities.newBlob(bytes).getDataAsString('UTF-8');
+    const matches = raw.match(/[A-Za-z0-9ÄÖÜäöüßĄĆĘŁŃÓŚŹŻąćęłńóśźż][A-Za-z0-9ÄÖÜäöüßĄĆĘŁŃÓŚŹŻąćęłńóśźż ,.;:?!()\-+/'"=]{2,}/g);
+    if (!matches || matches.length === 0) return '';
+    const cleaned = [];
+    for (let i = 0; i < matches.length; i++) {
+      const s = matches[i].trim();
+      if (s.length >= 3 && cleaned.indexOf(s) === -1) {
+        cleaned.push(s);
+      }
+    }
+    return cleaned.join('\n');
+  } catch (e) {
+    return '';
+  }
+}
+
+/**
+ * Inspects a Drive PDF, Notability (.ntb), or image via Gemini to list its
+ * sections/pages/exercises so the user can choose which part to study.
  */
 function handleInspectFile(payload) {
   const fileId = String((payload && payload.fileId) || '').trim();
@@ -992,25 +1174,21 @@ function handleInspectFile(payload) {
     });
   }
 
-  const bytes = file.getBlob().getBytes();
-  if (bytes.length === 0) {
+  let prepared;
+  try {
+    prepared = prepareFilePartsForGemini(file, mimeType);
+  } catch (prepErr) {
     return jsonResponse({
       ok: false,
-      error: 'Plik jest pusty (0 bajtów).',
-      code: 'ERROR'
-    });
-  }
-  if (bytes.length > MAX_INLINE_BYTES) {
-    return jsonResponse({
-      ok: false,
-      error: 'Plik ma ' + Math.round(bytes.length / 1024 / 1024) + ' MB i przekracza limit 15 MB. Podziel lub skompresuj PDF.',
+      error: prepErr.message,
       code: 'ERROR'
     });
   }
 
-  const inspection = inspectFileWithGemini(bytes, mimeType, fileName, apiKey);
+  const inspection = inspectFileWithGemini(prepared.parts, fileName, apiKey);
   logEvent('INFO', 'inspectFile', 'Rozpoznano strukturę pliku: ' + fileName, {
     fileId: fileId,
+    sourceType: prepared.summaryNote,
     sectionsCount: inspection.sections.length
   });
 
@@ -1020,7 +1198,7 @@ function handleInspectFile(payload) {
       fileId: fileId,
       fileName: fileName,
       mimeType: mimeType,
-      sizeBytes: bytes.length,
+      sizeBytes: file.getSize(),
       fileUrl: buildDriveFileUrl(fileId)
     },
     inspection: inspection
@@ -1083,21 +1261,7 @@ function handleGenerateFromFile(payload) {
       });
     }
 
-    const bytes = file.getBlob().getBytes();
-    if (bytes.length === 0) {
-      return jsonResponse({
-        ok: false,
-        error: 'Plik jest pusty (0 bajtów).',
-        code: 'ERROR'
-      });
-    }
-    if (bytes.length > MAX_INLINE_BYTES) {
-      return jsonResponse({
-        ok: false,
-        error: 'Plik przekracza limit 15 MB (' + Math.round(bytes.length / 1024 / 1024) + ' MB).',
-        code: 'ERROR'
-      });
-    }
+    const prepared = prepareFilePartsForGemini(file, mimeType);
 
     const selectedSections = Array.isArray(payload.selectedSections)
       ? payload.selectedSections.map(function (s) { return String(s || '').trim(); }).filter(Boolean)
@@ -1119,7 +1283,7 @@ function handleGenerateFromFile(payload) {
 
     const todayStr = formatDateWarsaw(new Date());
     const folderLabel = NOTABILITY_FOLDER_NAME;
-    const extraction = extractCardsWithGemini(bytes, mimeType, fileName, folderLabel, apiKey, scopeInstruction);
+    const extraction = extractCardsWithGemini(prepared.parts, fileName, folderLabel, apiKey, scopeInstruction);
     const extractedTitle = extraction.lessonTitle || stripExtension(fileName);
     const titleWithScope = shortScopeLabel && extractedTitle.toLowerCase().indexOf(shortScopeLabel.toLowerCase()) === -1
       ? (extractedTitle + ' — ' + shortScopeLabel)
@@ -1141,7 +1305,7 @@ function handleGenerateFromFile(payload) {
       lessonTitle: titleWithScope,
       cardsExtracted: extraction.cards.length,
       status: 'OK',
-      notes: (shortScopeLabel ? ('Zakres: ' + shortScopeLabel + ' • ') : '') + 'Zapisano ' + mergedIds.length + ' fiszek.'
+      notes: (shortScopeLabel ? ('Zakres: ' + shortScopeLabel + ' • ') : '') + 'Zapisano ' + mergedIds.length + ' fiszek (' + prepared.summaryNote + ').'
     });
 
     setConfigValue('lastLessonTitle', titleWithScope, 'Ostatni przeanalizowany temat lekcji');
@@ -1155,6 +1319,7 @@ function handleGenerateFromFile(payload) {
 
     logEvent('INFO', 'generateFromFile', 'Wygenerowano powtórkę z wybranego zakresu pliku: ' + fileName, {
       fileId: fileId,
+      sourceType: prepared.summaryNote,
       scope: scopeInstruction || '(cały plik)',
       includeReview: includeReview,
       cardsExtracted: extraction.cards.length,
@@ -1185,10 +1350,11 @@ function handleGenerateFromFile(payload) {
  * ========================================================================== */
 
 /**
- * Scans Notability/Niemiecki & Zeszyt folders for new or modified files, extracts
- * German flashcards using Gemini, deduplicates into Vocabulary, and builds DailySession.
+ * Scans Notability/Niemiecki & Zeszyt folders for recent new/modified files
+ * (PDF, Notability .ntb, or photos), extracts German flashcards using Gemini,
+ * deduplicates into Vocabulary, and builds DailySession.
  *
- * @param {boolean} force - If true, re-processes recent files from today or forces rebuild.
+ * @param {boolean} force - If true, re-processes the newest recent files.
  * @returns {{ session: Object, stats: Object }}
  */
 function syncDailyLesson(force) {
@@ -1201,7 +1367,8 @@ function syncDailyLesson(force) {
   const todayStr = formatDateWarsaw(new Date());
 
   const processedMap = loadProcessedFilesMap(ss);
-  const candidates = collectFilesToProcess(folders, processedMap, Boolean(force));
+  const vocabStore = loadVocabularyStore(ss);
+  const candidates = collectFilesToProcess(folders, processedMap, Boolean(force), vocabStore.rows.length === 0);
 
   const newLessonCardIds = [];
   const lessonTitles = [];
@@ -1212,8 +1379,6 @@ function syncDailyLesson(force) {
       throw new Error('Brak klucza GEMINI_API_KEY w Script Properties.');
     }
 
-    const vocabStore = loadVocabularyStore(ss);
-
     for (let i = 0; i < candidates.length; i++) {
       const item = candidates[i];
       const file = item.file;
@@ -1223,46 +1388,8 @@ function syncDailyLesson(force) {
       const lastUpdatedMs = file.getLastUpdated().getTime();
 
       try {
-        const blob = file.getBlob();
-        const bytes = blob.getBytes();
-
-        if (bytes.length === 0) {
-          recordProcessedFile(ss, processedMap, {
-            fileId: fileId,
-            fileName: fileName,
-            folder: item.folderName,
-            mimeType: mimeType,
-            lastUpdatedMs: lastUpdatedMs,
-            processedAt: getNowIsoWarsaw(),
-            lessonTitle: '',
-            cardsExtracted: 0,
-            status: 'SKIPPED_EMPTY',
-            notes: 'Plik jest pusty (0 bajtów).'
-          });
-          continue;
-        }
-
-        if (bytes.length > MAX_INLINE_BYTES) {
-          logEvent('WARN', 'syncDailyLesson', 'Pominięto zbyt duży plik: ' + fileName, {
-            bytes: bytes.length,
-            limit: MAX_INLINE_BYTES
-          });
-          recordProcessedFile(ss, processedMap, {
-            fileId: fileId,
-            fileName: fileName,
-            folder: item.folderName,
-            mimeType: mimeType,
-            lastUpdatedMs: lastUpdatedMs,
-            processedAt: getNowIsoWarsaw(),
-            lessonTitle: '',
-            cardsExtracted: 0,
-            status: 'SKIPPED_TOO_LARGE',
-            notes: 'Rozmiar ' + Math.round(bytes.length / 1024 / 1024) + ' MB przekracza limit 15 MB.'
-          });
-          continue;
-        }
-
-        const extraction = extractCardsWithGemini(bytes, mimeType, fileName, item.folderName, apiKey);
+        const prepared = prepareFilePartsForGemini(file, mimeType);
+        const extraction = extractCardsWithGemini(prepared.parts, fileName, item.folderName, apiKey, '');
         const extractedTitle = extraction.lessonTitle || stripExtension(fileName);
         const sourceLesson = todayStr + ' ' + item.folderName + ': ' + extractedTitle;
 
@@ -1288,24 +1415,24 @@ function syncDailyLesson(force) {
           lessonTitle: extractedTitle,
           cardsExtracted: extraction.cards.length,
           status: 'OK',
-          notes: 'Zapisano/zaktualizowano ' + mergedIds.length + ' fiszek.'
+          notes: 'Zapisano/zaktualizowano ' + mergedIds.length + ' fiszek (' + prepared.summaryNote + ').'
         });
       } catch (fileErr) {
         logEvent('ERROR', 'syncDailyLesson', 'Błąd przetwarzania pliku ' + fileName + ': ' + fileErr.message, {
           fileId: fileId,
           folder: item.folderName
         });
-        // Do NOT mark as OK so it can be retried on the next sync
+        const isTooLarge = String(fileErr.message || '').indexOf('przekracza limit') !== -1;
         recordProcessedFile(ss, processedMap, {
           fileId: fileId,
           fileName: fileName,
           folder: item.folderName,
           mimeType: mimeType,
-          lastUpdatedMs: 0, // 0 ensures retry on next run
+          lastUpdatedMs: isTooLarge ? lastUpdatedMs : 0, // 0 ensures retry on transient errors
           processedAt: getNowIsoWarsaw(),
           lessonTitle: '',
           cardsExtracted: 0,
-          status: 'ERROR',
+          status: isTooLarge ? 'SKIPPED_TOO_LARGE' : 'ERROR',
           notes: String(fileErr.message || 'Nieznany błąd').substring(0, 300)
         });
       }
@@ -1345,10 +1472,13 @@ function syncDailyLesson(force) {
 }
 
 /**
- * Collects new or modified files from Notability/Niemiecki and Zeszyt Drive folders.
+ * Collects recent new or modified files from Notability/Niemiecki and Zeszyt Drive folders.
+ * Prefers .pdf over .ntb when both exist with the same base name, skips oversized textbooks,
+ * and limits auto-sync to recent files (last 7 days, max 3 per run) so it never times out.
  */
-function collectFilesToProcess(folders, processedMap, force) {
-  const result = [];
+function collectFilesToProcess(folders, processedMap, force, vocabIsEmpty) {
+  const rawList = [];
+  const pdfBaseNamesByFolder = {};
   const targets = [
     { folder: folders.notability, folderName: NOTABILITY_FOLDER_NAME },
     { folder: folders.zeszyt, folderName: ZESZYT_FOLDER_NAME }
@@ -1356,43 +1486,80 @@ function collectFilesToProcess(folders, processedMap, force) {
 
   for (let i = 0; i < targets.length; i++) {
     const target = targets[i];
+    pdfBaseNamesByFolder[target.folderName] = {};
     const files = target.folder.getFiles();
     while (files.hasNext()) {
       const file = files.next();
-      if (file.isTrashed()) {
-        continue;
-      }
+      if (file.isTrashed()) continue;
 
       const fileName = file.getName();
       const mimeType = normalizeMimeType(file.getMimeType(), fileName);
-      if (!SUPPORTED_MIME_TYPES[mimeType]) {
-        continue;
+      if (!SUPPORTED_MIME_TYPES[mimeType]) continue;
+
+      const isNtb = mimeType === 'application/x-notability';
+      const maxAllowed = isNtb ? MAX_NTB_BYTES : MAX_INLINE_BYTES;
+      const sizeBytes = file.getSize();
+      if (sizeBytes === 0 || sizeBytes > maxAllowed) continue;
+
+      if (mimeType === 'application/pdf') {
+        pdfBaseNamesByFolder[target.folderName][stripExtension(fileName).toLowerCase()] = true;
       }
 
-      const fileId = file.getId();
-      const lastUpdatedMs = file.getLastUpdated().getTime();
-      const prev = processedMap[fileId];
+      rawList.push({
+        file: file,
+        fileId: file.getId(),
+        fileName: fileName,
+        mimeType: mimeType,
+        folderName: target.folderName,
+        lastUpdatedMs: file.getLastUpdated().getTime()
+      });
+    }
+  }
 
-      const isNewFile = !prev;
-      const isModified = prev && (lastUpdatedMs > Number(prev.lastUpdatedMs || 0));
-      const wasError = prev && prev.status === 'ERROR';
+  const nowMs = Date.now();
+  const lookbackMs = AUTO_SYNC_LOOKBACK_DAYS * 24 * 60 * 60 * 1000;
+  const recentCandidates = [];
+  const allUnprocessed = [];
 
-      if (isNewFile || isModified || wasError || force) {
-        result.push({
-          file: file,
-          folderName: target.folderName,
-          lastUpdatedMs: lastUpdatedMs
-        });
+  for (let i = 0; i < rawList.length; i++) {
+    const item = rawList[i];
+    // Skip .ntb if a .pdf with the same base name exists in the same folder
+    if (item.mimeType === 'application/x-notability') {
+      const base = stripExtension(item.fileName).toLowerCase();
+      if (pdfBaseNamesByFolder[item.folderName][base]) continue;
+    }
+
+    const prev = processedMap[item.fileId];
+    const isNewFile = !prev;
+    const isModified = prev && (item.lastUpdatedMs > Number(prev.lastUpdatedMs || 0));
+    const wasError = prev && prev.status === 'ERROR';
+
+    if (isNewFile || isModified || wasError || force) {
+      allUnprocessed.push(item);
+      if ((nowMs - item.lastUpdatedMs) <= lookbackMs) {
+        recentCandidates.push(item);
       }
     }
   }
 
-  // Process oldest-to-newest so the newest file's topic/cards take precedence
-  result.sort(function (a, b) {
+  // Pick newest files first (capped at AUTO_SYNC_MAX_FILES so GAS never hits timeout)
+  let selected = recentCandidates;
+  if (selected.length === 0 && (vocabIsEmpty || force)) {
+    selected = allUnprocessed;
+  }
+
+  selected.sort(function (a, b) {
+    return b.lastUpdatedMs - a.lastUpdatedMs;
+  });
+
+  const capped = selected.slice(0, AUTO_SYNC_MAX_FILES);
+
+  // Process oldest-to-newest within the capped batch so the newest file's title takes precedence
+  capped.sort(function (a, b) {
     return a.lastUpdatedMs - b.lastUpdatedMs;
   });
 
-  return result;
+  return capped;
 }
 
 /* ============================================================================
@@ -1400,10 +1567,11 @@ function collectFilesToProcess(folders, processedMap, force) {
  * ========================================================================== */
 
 /**
- * Sends a PDF or image to Gemini API and returns structured German lesson cards.
+ * Sends prepared multimodal parts (PDF, Notability .ntb contents, or images)
+ * to Gemini API and returns structured German lesson cards.
  * Optional scopeInstruction restricts extraction to user-selected pages/sections.
  */
-function extractCardsWithGemini(bytes, mimeType, fileName, folderName, apiKey, scopeInstruction) {
+function extractCardsWithGemini(mediaParts, fileName, folderName, apiKey, scopeInstruction) {
   const props = PropertiesService.getScriptProperties();
   const model = (props.getProperty(PROPS.GEMINI_MODEL) || DEFAULT_GEMINI_MODEL).trim();
   const url = 'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent';
@@ -1411,7 +1579,7 @@ function extractCardsWithGemini(bytes, mimeType, fileName, folderName, apiKey, s
   const promptLines = [
     'Jesteś ekspertem języka niemieckiego pomagającym polskiemu uczniowi w powtórce materiału z lekcji niemieckiego.',
     'Przeanalizuj załączone notatki z lekcji (plik: "' + fileName + '", źródło: ' + folderName + ').',
-    'Mogą to być notatki z Notability (PDF), zeskanowane karty pracy / podręcznik (PDF) lub odręczne zdjęcia z zeszytu.'
+    'Mogą to być notatki z Notability (PDF lub wypakowane z .ntb), zeskanowane karty pracy / podręcznik lub odręczne zdjęcia z zeszytu.'
   ];
 
   if (scopeInstruction && String(scopeInstruction).trim()) {
@@ -1489,19 +1657,13 @@ function extractCardsWithGemini(bytes, mimeType, fileName, folderName, apiKey, s
     required: ['lessonTitle', 'cards']
   };
 
+  const partsPayload = [{ text: prompt }].concat(Array.isArray(mediaParts) ? mediaParts : []);
+
   const requestPayload = {
     contents: [
       {
         role: 'user',
-        parts: [
-          { text: prompt },
-          {
-            inlineData: {
-              mimeType: mimeType,
-              data: Utilities.base64Encode(bytes)
-            }
-          }
-        ]
+        parts: partsPayload
       }
     ],
     generationConfig: {
@@ -1555,24 +1717,24 @@ function extractCardsWithGemini(bytes, mimeType, fileName, folderName, apiKey, s
 }
 
 /**
- * Inspects a PDF or image via Gemini API and returns a lightweight list of
- * sections/pages/exercises so the user can choose which part to study.
+ * Inspects a PDF, Notability (.ntb), or image via Gemini API and returns a
+ * lightweight list of sections/pages/exercises so the user can choose which part to study.
  */
-function inspectFileWithGemini(bytes, mimeType, fileName, apiKey) {
+function inspectFileWithGemini(mediaParts, fileName, apiKey) {
   const props = PropertiesService.getScriptProperties();
   const model = (props.getProperty(PROPS.GEMINI_MODEL) || DEFAULT_GEMINI_MODEL).trim();
   const url = 'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent';
 
   const prompt = [
     'Przejrzyj załączony plik z materiałami do nauki języka niemieckiego (plik: "' + fileName + '").',
-    'To często zeskanowany cały rozdział, zestaw kart pracy lub notatka PDF, z której uczeń przerabiał tylko fragment.',
+    'To często zeskanowany cały rozdział, zestaw kart pracy lub notatka z Notability (PDF lub .ntb), z której uczeń przerabiał tylko fragment.',
     '',
     'Twoje zadanie: podziel zawartość pliku na logiczne, krótkie sekcje / strony / ćwiczenia (od 1 do maks. 15 sekcji),',
     'aby uczeń mógł łatwo zaznaczyć, z których konkretnie części chce wygenerować powtórkę.',
     '',
     'Zasady:',
-    '- Podaj krótkie, konkretne tytuły po polsku (z niemieckimi tytułami tekstów/tematów, jeśli występują), np. "Tekst: Alles für die Umwelt", "Ćwiczenia 1–3 (Konjunktiv II)", "Słownictwo ze strony 4".',
-    '- W polu "pages" wpisz numer(y) stron, np. "str. 1", "str. 2-3" (lub "całość" dla pojedynczego zdjęcia).',
+    '- Podaj krótkie, konkretne tytuły po polsku (z niemieckimi tytułami tekstów/tematów, jeśli występują), np. "Tekst: die Welle (rozdz. 1)", "Ćwiczenia 1–3 (Konjunktiv II)", "Słownictwo ze strony 4".',
+    '- W polu "pages" wpisz numer(y) stron, np. "str. 1", "str. 2-3" (lub "całość" dla pojedynczej strony/zdjęcia).',
     '- W polu "description" krótko opisz (1 zdanie), co jest w tej sekcji (jakie słownictwo, gramatyka lub zadania).',
     '- W polu "summary" podaj 1-zdaniowe podsumowanie całego pliku po polsku.'
   ].join('\n');
@@ -1599,19 +1761,13 @@ function inspectFileWithGemini(bytes, mimeType, fileName, apiKey) {
     required: ['summary', 'sections']
   };
 
+  const partsPayload = [{ text: prompt }].concat(Array.isArray(mediaParts) ? mediaParts : []);
+
   const requestPayload = {
     contents: [
       {
         role: 'user',
-        parts: [
-          { text: prompt },
-          {
-            inlineData: {
-              mimeType: mimeType,
-              data: Utilities.base64Encode(bytes)
-            }
-          }
-        ]
+        parts: partsPayload
       }
     ],
     generationConfig: {
@@ -2842,11 +2998,13 @@ function formatCellDate(val) {
 }
 
 function normalizeMimeType(mimeType, fileName) {
+  const lowerName = String(fileName || '').toLowerCase();
+  if (lowerName.endsWith('.ntb')) return 'application/x-notability';
+
   const lowerMime = String(mimeType || '').toLowerCase().trim();
   if (lowerMime === 'image/jpg') return 'image/jpeg';
   if (SUPPORTED_MIME_TYPES[lowerMime]) return lowerMime;
 
-  const lowerName = String(fileName || '').toLowerCase();
   if (lowerName.endsWith('.pdf')) return 'application/pdf';
   if (lowerName.endsWith('.jpg') || lowerName.endsWith('.jpeg')) return 'image/jpeg';
   if (lowerName.endsWith('.png')) return 'image/png';
