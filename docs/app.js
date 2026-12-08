@@ -22,10 +22,22 @@
      Rich 14-Card Realistic German Lesson Demo Session
      ------------------------------------------------------------------------ */
   const DEMO_STATS = {
-    totalVocab: 128,
-    masteredCount: 54,
-    streakDays: 6,
-    lastSyncAt: new Date().toISOString()
+    totalVocab: 14,
+    masteredCount: 4,
+    streakDays: 5,
+    lastSyncAt: new Date().toISOString(),
+    boxCounts: { 1: 6, 2: 3, 3: 1, 4: 2, 5: 2 },
+    dueToday: 6,
+    dueTomorrow: 4,
+    reviewHistory: [
+      { date: '2026-12-02', label: 'Śr', reviewed: false, isToday: false },
+      { date: '2026-12-03', label: 'Cz', reviewed: true, isToday: false },
+      { date: '2026-12-04', label: 'Pt', reviewed: true, isToday: false },
+      { date: '2026-12-05', label: 'So', reviewed: true, isToday: false },
+      { date: '2026-12-06', label: 'Nd', reviewed: true, isToday: false },
+      { date: '2026-12-07', label: 'Pn', reviewed: true, isToday: false },
+      { date: '2026-12-08', label: 'Wt', reviewed: false, isToday: true }
+    ]
   };
 
   const DEMO_SESSION = {
@@ -408,15 +420,25 @@
     deckIndex: 0,
     isFlipped: false,
     isDrillMode: false,
+    isCustomDeckMode: false,
+    customDeckLabel: '',
+
+    // Full vocabulary browser (Baza) state
+    allVocab: [],
+    vocabLessons: [],
+    vocabSearch: '',
+    vocabLessonFilter: '',
+    vocabBoxFilter: 'all',
 
     // Per-session progress tracking
     reviewedMap: {}, // { [cardId]: true (knew) | false (repeat) }
     trickyIds: new Set(),
     showAllCards: false,
 
-    // Edit modal state
+    // Edit & Add modal state
     editingCardId: null,
     deleteConfirmArmed: false,
+    addCardAutofillQuiz: null,
 
     // Scanned PDF scope picker modal state
     scopeFile: null,
@@ -448,6 +470,7 @@
     views: {
       flashcards: $('view-flashcards'),
       quiz: $('view-quiz'),
+      vocab: $('view-vocab'),
       recap: $('view-recap'),
       settings: $('view-settings')
     },
@@ -490,6 +513,7 @@
     fcComplete: $('fc-complete'),
     fcCompleteTitle: $('fc-complete-title'),
     fcCompleteSub: $('fc-complete-sub'),
+    btnLoadMoreCards: $('btn-load-more-cards'),
     btnGotoQuiz: $('btn-goto-quiz'),
     btnGotoRecap: $('btn-goto-recap'),
     btnRestartDeck: $('btn-restart-deck'),
@@ -518,7 +542,19 @@
     btnQuizRestart: $('btn-quiz-restart'),
     quizEmpty: $('quiz-empty'),
 
-    // Recap & Quizlet
+    // Baza (Vocabulary Browser)
+    vocabTotalBadge: $('vocab-total-badge'),
+    btnRefreshVocab: $('btn-refresh-vocab'),
+    btnOpenAddCard: $('btn-open-add-card'),
+    vocabSearchInput: $('vocab-search-input'),
+    vocabLessonFilter: $('vocab-lesson-filter'),
+    vocabBoxFilters: $('vocab-box-filters'),
+    btnStudyFiltered: $('btn-study-filtered'),
+    vocabStatus: $('vocab-status'),
+    vocabList: $('vocab-list'),
+    vocabEmptyMsg: $('vocab-empty-msg'),
+
+    // Recap & Quizlet & SRS Progress
     kpiSessionScore: $('kpi-session-score'),
     kpiSessionDetail: $('kpi-session-detail'),
     kpiStreak: $('kpi-streak'),
@@ -526,6 +562,10 @@
     kpiQuizScore: $('kpi-quiz-score'),
     kpiQuizDetail: $('kpi-quiz-detail'),
     kpiTrickyCount: $('kpi-tricky-count'),
+    srsDueSummary: $('srs-due-summary'),
+    srsWeekStrip: $('srs-week-strip'),
+    srsBoxesBar: $('srs-boxes-bar'),
+    srsBoxesLegend: $('srs-boxes-legend'),
     btnTrickyDrill: $('btn-tricky-drill'),
     trickyList: $('tricky-list'),
     trickyEmptyMsg: $('tricky-empty-msg'),
@@ -604,7 +644,27 @@
     inputCustomScope: $('input-custom-scope'),
     checkboxIncludeReview: $('checkbox-include-review'),
     btnCancelScope: $('btn-cancel-scope'),
-    btnGenerateScope: $('btn-generate-scope')
+    btnGenerateScope: $('btn-generate-scope'),
+
+    // Add Custom Card (+ AI Autofill) modal
+    addModal: $('add-card-modal'),
+    btnCloseAddModal: $('btn-close-add-modal'),
+    addCardForm: $('add-card-form'),
+    addTerm: $('add-term'),
+    btnAiAutofill: $('btn-ai-autofill'),
+    addTranslationPl: $('add-translation-pl'),
+    addArticle: $('add-article'),
+    addPos: $('add-pos'),
+    addPlural: $('add-plural'),
+    addVerbForms: $('add-verb-forms'),
+    addExampleDe: $('add-example-de'),
+    addExamplePl: $('add-example-pl'),
+    addGrammarNote: $('add-grammar-note'),
+    addSourceLesson: $('add-source-lesson'),
+    addToTodaySession: $('add-to-today-session'),
+    addModalStatus: $('add-modal-status'),
+    btnCancelAdd: $('btn-cancel-add'),
+    btnSaveAdd: $('btn-save-add')
   };
 
   /* ------------------------------------------------------------------------
@@ -885,6 +945,8 @@
 
     if (!opts.preservePosition) {
       state.isDrillMode = false;
+      state.isCustomDeckMode = false;
+      state.customDeckLabel = '';
       restoreLocalProgress(state.session);
       state.deck = Array.isArray(state.session.cards) ? state.session.cards.slice() : [];
       state.deckIndex = 0;
@@ -922,6 +984,8 @@
     const clonedSession = JSON.parse(JSON.stringify(DEMO_SESSION));
     const clonedStats = JSON.parse(JSON.stringify(DEMO_STATS));
     state.driveFiles = JSON.parse(JSON.stringify(DEMO_DRIVE_FILES));
+    state.allVocab = JSON.parse(JSON.stringify(DEMO_SESSION.cards));
+    state.vocabLessons = Array.from(new Set(state.allVocab.map((c) => c.sourceLesson).filter(Boolean)));
     applySessionData(clonedSession, clonedStats, true, clonedSession.sources);
     showToast('Załadowano Tryb Demo (14 kart).');
   }
@@ -1023,7 +1087,12 @@
       }
     });
 
-    if (tabName === 'recap') {
+    if (tabName === 'vocab') {
+      renderVocabBrowser();
+      if (isApiConfigured() && !state.isDemo && state.allVocab.length === 0) {
+        fetchVocabulary(true);
+      }
+    } else if (tabName === 'recap') {
       renderRecap();
     } else if (tabName === 'settings') {
       renderSettingsMeta();
@@ -1084,13 +1153,18 @@
     const s = state.session;
     if (!s) return;
 
-    dom.lessonTitle.textContent = s.lessonTitle || 'Dzisiejsza lekcja niemieckiego';
+    dom.lessonTitle.textContent = state.isCustomDeckMode
+      ? (state.customDeckLabel || 'Powtórka z bazy słówek')
+      : (s.lessonTitle || 'Dzisiejsza lekcja niemieckiego');
     renderSessionSources();
 
     dom.modeBadge.className = 'badge';
     if (state.isDrillMode) {
       dom.modeBadge.classList.add('badge-warning');
       dom.modeBadge.textContent = 'Powtórka trudnych';
+    } else if (state.isCustomDeckMode) {
+      dom.modeBadge.classList.add('badge-primary');
+      dom.modeBadge.textContent = 'Powtórka z bazy';
     } else if (state.isDemo || s.mode === 'demo') {
       dom.modeBadge.classList.add('badge-demo');
       dom.modeBadge.textContent = 'Tryb Demo';
@@ -1105,7 +1179,14 @@
       dom.modeBadge.textContent = 'Brak lekcji';
     }
 
-    dom.drillBanner.classList.toggle('is-hidden', !state.isDrillMode);
+    const showBanner = state.isDrillMode || state.isCustomDeckMode;
+    dom.drillBanner.classList.toggle('is-hidden', !showBanner);
+    const bannerSpan = dom.drillBanner.querySelector('span');
+    if (bannerSpan) {
+      bannerSpan.textContent = state.isCustomDeckMode
+        ? `Powtórka z bazy (${state.deck.length} kart)`
+        : 'Szybka powtórka trudnych słówek';
+    }
 
     const total = state.deck.length;
     const current = Math.min(state.deckIndex, total);
@@ -1135,8 +1216,14 @@
       const trickyCount = state.trickyIds.size;
       dom.fcCompleteTitle.textContent = state.isDrillMode
         ? 'Szybka powtórka trudnych ukończona!'
-        : 'Seria fiszek ukończona!';
+        : (state.isCustomDeckMode
+          ? `Powtórka z bazy ukończona!`
+          : 'Seria fiszek ukończona!');
       dom.fcCompleteSub.textContent = `Opanowane w tej talii: ${knownCount} z ${total}. Trudne słówka do 5-min podsumowania: ${trickyCount}.`;
+      if (dom.btnLoadMoreCards) {
+        const hideMore = state.isDrillMode || state.isCustomDeckMode;
+        dom.btnLoadMoreCards.classList.toggle('is-hidden', hideMore);
+      }
       return;
     }
 
@@ -1346,8 +1433,12 @@
   /* ------------------------------------------------------------------------
      Quiz (Context) Engine
      ------------------------------------------------------------------------ */
-  function initQuiz() {
-    const cards = (state.session && Array.isArray(state.session.cards)) ? state.session.cards : [];
+  function initQuiz(customCards) {
+    const cards = Array.isArray(customCards)
+      ? customCards
+      : (state.isCustomDeckMode && Array.isArray(state.deck)
+        ? state.deck
+        : ((state.session && Array.isArray(state.session.cards)) ? state.session.cards : []));
     state.quizCards = shuffleArray(
       cards.filter((c) =>
         c &&
@@ -1611,6 +1702,95 @@
     dom.quizletTextarea.value = tsv;
 
     renderAllCardsList(allCards);
+    renderSrsProgress();
+  }
+
+  function renderSrsProgress() {
+    if (!dom.srsWeekStrip || !dom.srsBoxesBar || !dom.srsBoxesLegend) return;
+    const stats = state.stats || {};
+
+    // Due today / tomorrow summary
+    if (dom.srsDueSummary) {
+      const dueToday = typeof stats.dueToday === 'number' ? stats.dueToday : 0;
+      const dueTomorrow = typeof stats.dueTomorrow === 'number' ? stats.dueTomorrow : 0;
+      dom.srsDueSummary.textContent = `Do powtórki dziś: ${dueToday} • Na jutro: ${dueTomorrow}`;
+    }
+
+    // 7-day activity calendar strip
+    dom.srsWeekStrip.textContent = '';
+    const history = Array.isArray(stats.reviewHistory) && stats.reviewHistory.length > 0
+      ? stats.reviewHistory
+      : buildFallbackWeekHistory();
+
+    history.forEach((day) => {
+      const cell = document.createElement('div');
+      cell.className = 'week-day' + (day.reviewed ? ' is-done' : '') + (day.isToday ? ' is-today' : '');
+      cell.title = `${day.date || ''}: ${day.reviewed ? 'Powtórka wykonana' : 'Brak powtórki'}`;
+
+      const lbl = document.createElement('span');
+      lbl.className = 'week-day-label';
+      lbl.textContent = day.label || '';
+
+      const dot = document.createElement('span');
+      dot.className = 'week-day-dot';
+      dot.textContent = day.reviewed ? '✓' : '·';
+
+      cell.appendChild(lbl);
+      cell.appendChild(dot);
+      dom.srsWeekStrip.appendChild(cell);
+    });
+
+    // Leitner Box 1..5 proportional bar + legend
+    const boxCounts = stats.boxCounts || { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
+    const counts = [1, 2, 3, 4, 5].map((b) => Number(boxCounts[b] || boxCounts[String(b)] || 0));
+    const totalCards = counts.reduce((sum, n) => sum + n, 0);
+
+    dom.srsBoxesBar.textContent = '';
+    if (totalCards === 0) {
+      const emptySeg = document.createElement('div');
+      emptySeg.className = 'srs-box-seg srs-box-1';
+      emptySeg.style.flex = '1';
+      emptySeg.style.opacity = '0.25';
+      dom.srsBoxesBar.appendChild(emptySeg);
+    } else {
+      counts.forEach((cnt, idx) => {
+        if (cnt <= 0) return;
+        const seg = document.createElement('div');
+        seg.className = `srs-box-seg srs-box-${idx + 1}`;
+        seg.style.flex = String(cnt);
+        seg.title = `Box ${idx + 1}: ${cnt} kart (${Math.round((cnt / totalCards) * 100)}%)`;
+        dom.srsBoxesBar.appendChild(seg);
+      });
+    }
+
+    const boxNames = ['Box 1 (Nowe)', 'Box 2', 'Box 3', 'Box 4', 'Box 5 (Opanowane)'];
+    dom.srsBoxesLegend.textContent = '';
+    counts.forEach((cnt, idx) => {
+      const chip = document.createElement('span');
+      chip.className = 'srs-box-chip';
+      const dot = document.createElement('span');
+      dot.className = `srs-box-dot srs-box-${idx + 1}`;
+      chip.appendChild(dot);
+      chip.appendChild(document.createTextNode(`${boxNames[idx]}: ${cnt}`));
+      dom.srsBoxesLegend.appendChild(chip);
+    });
+  }
+
+  function buildFallbackWeekHistory() {
+    const labels = ['Nd', 'Pn', 'Wt', 'Śr', 'Cz', 'Pt', 'So'];
+    const result = [];
+    const now = new Date();
+    for (let i = 6; i >= 0; i--) {
+      const d = new Date(now);
+      d.setDate(now.getDate() - i);
+      result.push({
+        date: d.toISOString().slice(0, 10),
+        label: labels[d.getDay()],
+        reviewed: false,
+        isToday: i === 0
+      });
+    }
+    return result;
   }
 
   function renderAllCardsList(allCards) {
@@ -1735,10 +1915,14 @@
 
   function exitTrickyDrill() {
     state.isDrillMode = false;
+    state.isCustomDeckMode = false;
+    state.customDeckLabel = '';
     state.deck = (state.session && Array.isArray(state.session.cards)) ? state.session.cards.slice() : [];
     state.deckIndex = 0;
     state.isFlipped = false;
+    renderSessionHeader();
     renderFlashcard();
+    initQuiz();
   }
 
   /* ------------------------------------------------------------------------
@@ -2023,8 +2207,9 @@
   }
 
   function openEditModal(cardId) {
-    const cards = (state.session && Array.isArray(state.session.cards)) ? state.session.cards : [];
-    const card = cards.find((c) => c.id === cardId);
+    const sessionCards = (state.session && Array.isArray(state.session.cards)) ? state.session.cards : [];
+    const vocabCards = Array.isArray(state.allVocab) ? state.allVocab : [];
+    const card = sessionCards.find((c) => c.id === cardId) || vocabCards.find((c) => c.id === cardId);
     if (!card || !dom.editModal) return;
 
     state.editingCardId = card.id;
@@ -2102,11 +2287,22 @@
       quizAnswer: dom.editQuizAnswer.value.trim()
     };
 
+    const syncLocalVocabUpdate = () => {
+      if (Array.isArray(state.allVocab) && state.allVocab.length > 0) {
+        const vIdx = state.allVocab.findIndex((c) => c.id === updatedFields.id);
+        if (vIdx !== -1) {
+          state.allVocab[vIdx] = { ...state.allVocab[vIdx], ...updatedFields };
+        }
+        renderVocabBrowser();
+      }
+    };
+
     if (state.isDemo || !isApiConfigured()) {
       const idx = state.session.cards.findIndex((c) => c.id === state.editingCardId);
       if (idx !== -1) {
         state.session.cards[idx] = { ...state.session.cards[idx], ...updatedFields };
       }
+      syncLocalVocabUpdate();
       applySessionData(state.session, state.stats, state.isDemo, state.recentFiles, {
         preservePosition: true,
         skipQuizReset: true
@@ -2122,6 +2318,7 @@
 
     try {
       const res = await apiPost('updateCard', updatedFields);
+      syncLocalVocabUpdate();
       if (res.session) {
         applySessionData(res.session, res.stats, false, res.recentFiles, {
           preservePosition: true,
@@ -2150,6 +2347,13 @@
 
     const idToDelete = state.editingCardId;
 
+    const syncLocalVocabDelete = () => {
+      if (Array.isArray(state.allVocab) && state.allVocab.length > 0) {
+        state.allVocab = state.allVocab.filter((c) => c.id !== idToDelete);
+        renderVocabBrowser();
+      }
+    };
+
     if (state.isDemo || !isApiConfigured()) {
       state.session.cards = (state.session.cards || []).filter((c) => c.id !== idToDelete);
       state.trickyIds.delete(idToDelete);
@@ -2157,6 +2361,7 @@
       state.reviewQueue = state.reviewQueue.filter((q) => q.id !== idToDelete);
       saveLocalProgress();
       saveReviewQueue();
+      syncLocalVocabDelete();
       applySessionData(state.session, state.stats, state.isDemo, state.recentFiles, {
         preservePosition: true,
         skipQuizReset: true
@@ -2177,6 +2382,7 @@
       state.reviewQueue = state.reviewQueue.filter((q) => q.id !== idToDelete);
       saveLocalProgress();
       saveReviewQueue();
+      syncLocalVocabDelete();
 
       if (res.session) {
         applySessionData(res.session, res.stats, false, res.recentFiles, {
@@ -2664,6 +2870,467 @@
   }
 
   /* ------------------------------------------------------------------------
+     Feature 1: Baza słówek (Vocabulary Browser & Custom Study Deck)
+     ------------------------------------------------------------------------ */
+  async function fetchVocabulary(silent) {
+    if (state.isDemo || !isApiConfigured()) {
+      const demoCards = (state.session && Array.isArray(state.session.cards))
+        ? state.session.cards.slice()
+        : JSON.parse(JSON.stringify(DEMO_SESSION.cards));
+      state.allVocab = demoCards;
+      const lessonSet = new Set(demoCards.map((c) => c.sourceLesson || c.sourceFileName || '').filter(Boolean));
+      state.vocabLessons = Array.from(lessonSet);
+      populateVocabLessonFilter();
+      renderVocabBrowser();
+      if (!silent && dom.vocabStatus) {
+        setStatusBox(dom.vocabStatus, `Tryb Demo — załadowano ${demoCards.length} przykładowych fiszek.`, 'ok');
+      }
+      return;
+    }
+
+    if (dom.btnRefreshVocab) {
+      dom.btnRefreshVocab.disabled = true;
+      dom.btnRefreshVocab.textContent = 'Ładowanie...';
+    }
+    if (!silent && dom.vocabStatus) {
+      setStatusBox(dom.vocabStatus, 'Pobieranie pełnej bazy słówek z Google Sheets...', '');
+    }
+
+    try {
+      const data = await apiGet('getVocabulary');
+      state.allVocab = Array.isArray(data.cards) ? data.cards : [];
+      state.vocabLessons = Array.isArray(data.lessons) ? data.lessons : [];
+      populateVocabLessonFilter();
+      renderVocabBrowser();
+      if (!silent && dom.vocabStatus) {
+        setStatusBox(dom.vocabStatus, `Załadowano ${state.allVocab.length} kart z bazy Google Sheets.`, 'ok');
+      } else if (dom.vocabStatus) {
+        dom.vocabStatus.classList.add('is-hidden');
+      }
+    } catch (err) {
+      if (dom.vocabStatus) {
+        setStatusBox(dom.vocabStatus, `Błąd pobierania bazy słówek: ${err.message}`, 'err');
+      }
+    } finally {
+      if (dom.btnRefreshVocab) {
+        dom.btnRefreshVocab.disabled = false;
+        dom.btnRefreshVocab.textContent = 'Odśwież';
+      }
+    }
+  }
+
+  function populateVocabLessonFilter() {
+    if (!dom.vocabLessonFilter) return;
+    const prevVal = state.vocabLessonFilter || '';
+    dom.vocabLessonFilter.textContent = '';
+
+    const allOpt = document.createElement('option');
+    allOpt.value = '';
+    allOpt.textContent = 'Wszystkie lekcje / pliki';
+    dom.vocabLessonFilter.appendChild(allOpt);
+
+    const lessons = Array.isArray(state.vocabLessons) && state.vocabLessons.length > 0
+      ? state.vocabLessons
+      : Array.from(new Set((state.allVocab || []).map((c) => c.sourceLesson || c.sourceFileName || '').filter(Boolean)));
+
+    lessons.forEach((lesson) => {
+      const opt = document.createElement('option');
+      opt.value = lesson;
+      opt.textContent = lesson;
+      dom.vocabLessonFilter.appendChild(opt);
+    });
+
+    if (prevVal && lessons.includes(prevVal)) {
+      dom.vocabLessonFilter.value = prevVal;
+    } else {
+      state.vocabLessonFilter = '';
+      dom.vocabLessonFilter.value = '';
+    }
+  }
+
+  function getFilteredVocab() {
+    const list = Array.isArray(state.allVocab) ? state.allVocab : [];
+    const query = String(state.vocabSearch || '').trim().toLowerCase();
+    const lesson = state.vocabLessonFilter || '';
+    const boxFilter = state.vocabBoxFilter || 'all';
+
+    return list.filter((c) => {
+      if (!c) return false;
+      if (lesson) {
+        const cardLesson = c.sourceLesson || c.sourceFileName || '';
+        if (cardLesson !== lesson && c.sourceFileName !== lesson && c.sourceLesson !== lesson) {
+          return false;
+        }
+      }
+
+      const box = Number(c.box) || 1;
+      if (boxFilter === 'box1' && box !== 1) return false;
+      if (boxFilter === 'box23' && (box < 2 || box > 3)) return false;
+      if (boxFilter === 'mastered' && box < 4) return false;
+      if (boxFilter === 'tricky' && !state.trickyIds.has(c.id) && (Number(c.wrongCount) || 0) === 0) return false;
+
+      if (query) {
+        const haystack = [
+          c.term,
+          c.translationPl,
+          c.exampleDe,
+          c.examplePl,
+          c.grammarNote,
+          c.sourceLesson,
+          c.sourceFileName
+        ].join(' ').toLowerCase();
+        if (!haystack.includes(query)) return false;
+      }
+
+      return true;
+    });
+  }
+
+  function renderVocabBrowser() {
+    if (!dom.vocabList || !dom.vocabTotalBadge) return;
+    const totalAll = Array.isArray(state.allVocab) ? state.allVocab.length : 0;
+    const filtered = getFilteredVocab();
+
+    dom.vocabTotalBadge.textContent = filtered.length === totalAll
+      ? `${totalAll} kart`
+      : `${filtered.length} / ${totalAll} kart`;
+
+    if (dom.btnStudyFiltered) {
+      dom.btnStudyFiltered.disabled = filtered.length === 0;
+      dom.btnStudyFiltered.textContent = `▶ Powtórz przefiltrowane (${filtered.length})`;
+    }
+
+    dom.vocabList.textContent = '';
+    if (filtered.length === 0) {
+      if (dom.vocabEmptyMsg) {
+        dom.vocabEmptyMsg.textContent = totalAll === 0
+          ? 'Brak kart w bazie. Zsynchronizuj notatki lub dodaj pierwszą fiszkę przyciskiem „+ Dodaj”.'
+          : 'Brak fiszek pasujących do wybranych filtrów.';
+        dom.vocabEmptyMsg.classList.remove('is-hidden');
+      }
+      return;
+    }
+
+    if (dom.vocabEmptyMsg) dom.vocabEmptyMsg.classList.add('is-hidden');
+
+    const MAX_RENDER = 150;
+    const slice = filtered.slice(0, MAX_RENDER);
+
+    slice.forEach((card) => {
+      const item = document.createElement('div');
+      item.className = 'tricky-item';
+
+      const textWrap = document.createElement('div');
+      textWrap.className = 'tricky-item-text';
+
+      const termEl = document.createElement('span');
+      termEl.className = 'tricky-term';
+      renderStyledGermanTerm(termEl, card.term, card.article);
+
+      const plEl = document.createElement('span');
+      plEl.className = 'tricky-pl';
+      plEl.textContent = card.translationPl || '';
+
+      const metaPills = document.createElement('div');
+      metaPills.className = 'vocab-meta-pills';
+
+      const boxPill = document.createElement('span');
+      boxPill.className = 'pill pill-box';
+      boxPill.textContent = `Box ${card.box || 1}`;
+      metaPills.appendChild(boxPill);
+
+      const srcLabel = card.sourceLesson || card.sourceFileName || '';
+      if (srcLabel) {
+        const srcPill = document.createElement('span');
+        srcPill.className = 'pill';
+        srcPill.textContent = srcLabel.length > 32 ? `${srcLabel.slice(0, 32)}…` : srcLabel;
+        metaPills.appendChild(srcPill);
+      }
+
+      if ((Number(card.wrongCount) || 0) > 0 || state.trickyIds.has(card.id)) {
+        const wrongPill = document.createElement('span');
+        wrongPill.className = 'pill pill-hard';
+        wrongPill.textContent = 'Trudne';
+        metaPills.appendChild(wrongPill);
+      }
+
+      textWrap.appendChild(termEl);
+      textWrap.appendChild(plEl);
+      textWrap.appendChild(metaPills);
+
+      const actionsWrap = document.createElement('div');
+      actionsWrap.className = 'all-card-actions';
+
+      const speakBtn = document.createElement('button');
+      speakBtn.type = 'button';
+      speakBtn.className = 'btn-icon-sm';
+      speakBtn.setAttribute('aria-label', `Odsłuchaj ${card.term}`);
+      speakBtn.innerHTML = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path></svg>';
+      speakBtn.addEventListener('click', () => speakGerman(card.term));
+      actionsWrap.appendChild(speakBtn);
+
+      const editBtn = document.createElement('button');
+      editBtn.type = 'button';
+      editBtn.className = 'btn btn-secondary btn-sm';
+      editBtn.textContent = 'Edytuj';
+      editBtn.addEventListener('click', () => openEditModal(card.id));
+      actionsWrap.appendChild(editBtn);
+
+      item.appendChild(textWrap);
+      item.appendChild(actionsWrap);
+      dom.vocabList.appendChild(item);
+    });
+
+    if (filtered.length > MAX_RENDER) {
+      const moreNote = document.createElement('p');
+      moreNote.className = 'muted-text-sm';
+      moreNote.textContent = `Wyświetlono pierwsze ${MAX_RENDER} z ${filtered.length} pasujących kart. Zawęź wyszukiwanie lub kliknij „Powtórz przefiltrowane”.`;
+      dom.vocabList.appendChild(moreNote);
+    }
+  }
+
+  function startStudyFilteredVocab() {
+    const filtered = getFilteredVocab();
+    if (filtered.length === 0) {
+      showToast('Brak przefiltrowanych kart do nauki.');
+      return;
+    }
+
+    const parts = [];
+    if (state.vocabLessonFilter) parts.push(state.vocabLessonFilter);
+    if (state.vocabBoxFilter && state.vocabBoxFilter !== 'all') {
+      const boxLabels = {
+        box1: 'Box 1',
+        box23: 'Box 2–3',
+        mastered: 'Opanowane (4–5)',
+        tricky: 'Trudne'
+      };
+      parts.push(boxLabels[state.vocabBoxFilter] || state.vocabBoxFilter);
+    }
+    if (state.vocabSearch.trim()) parts.push(`„${state.vocabSearch.trim()}”`);
+
+    state.isDrillMode = false;
+    state.isCustomDeckMode = true;
+    state.customDeckLabel = parts.length > 0
+      ? `Baza: ${parts.join(' • ')} (${filtered.length})`
+      : `Baza słówek (${filtered.length})`;
+    state.deck = shuffleArray(filtered.slice());
+    state.deckIndex = 0;
+    state.isFlipped = false;
+
+    renderSessionHeader();
+    renderFlashcard();
+    initQuiz(state.deck);
+    switchTab('flashcards');
+    showToast(`Uruchomiono talię z bazy: ${filtered.length} kart.`);
+  }
+
+  /* ------------------------------------------------------------------------
+     Feature 3: Manual Add Card + AI Autofill Modal
+     ------------------------------------------------------------------------ */
+  function openAddCardModal() {
+    if (!dom.addModal) return;
+    state.addCardAutofillQuiz = null;
+    if (dom.addCardForm) dom.addCardForm.reset();
+    if (dom.addToTodaySession) dom.addToTodaySession.checked = true;
+    if (dom.addSourceLesson) {
+      dom.addSourceLesson.value = state.vocabLessonFilter || (state.session && state.session.lessonTitle) || 'Własne słówka';
+    }
+    if (dom.addModalStatus) dom.addModalStatus.classList.add('is-hidden');
+    dom.addModal.classList.remove('is-hidden');
+    if (dom.addTerm) dom.addTerm.focus();
+  }
+
+  function closeAddCardModal() {
+    if (!dom.addModal) return;
+    dom.addModal.classList.add('is-hidden');
+    state.addCardAutofillQuiz = null;
+  }
+
+  async function handleAiAutofill() {
+    const term = dom.addTerm ? dom.addTerm.value.trim() : '';
+    const translationPlHint = dom.addTranslationPl ? dom.addTranslationPl.value.trim() : '';
+
+    if (!term) {
+      setStatusBox(dom.addModalStatus, 'Wpisz najpierw niemieckie słówko lub zwrot, a AI uzupełni resztę.', 'err');
+      if (dom.addTerm) dom.addTerm.focus();
+      return;
+    }
+
+    if (state.isDemo || !isApiConfigured()) {
+      setStatusBox(
+        dom.addModalStatus,
+        'Tryb Demo — automatyczne uzupełnianie AI wymaga podłączonego Apps Script URL w Ustawieniach.',
+        'err'
+      );
+      return;
+    }
+
+    dom.btnAiAutofill.disabled = true;
+    const origText = dom.btnAiAutofill.textContent;
+    dom.btnAiAutofill.textContent = '✨ Generuję...';
+    setStatusBox(dom.addModalStatus, `Gemini uzupełnia rodzajnik, tłumaczenie, formy i przykład dla „${term}”...`, '');
+
+    try {
+      const res = await apiPost('autofillCard', { term, translationPlHint });
+      const card = res.card || {};
+      if (card.term) dom.addTerm.value = card.term;
+      if (card.translationPl) dom.addTranslationPl.value = card.translationPl;
+      if (card.article !== undefined) dom.addArticle.value = card.article || '';
+      if (card.partOfSpeech) dom.addPos.value = card.partOfSpeech;
+      if (card.plural !== undefined) dom.addPlural.value = card.plural || '';
+      if (card.verbForms !== undefined) dom.addVerbForms.value = card.verbForms || '';
+      if (card.exampleDe !== undefined) dom.addExampleDe.value = card.exampleDe || '';
+      if (card.examplePl !== undefined) dom.addExamplePl.value = card.examplePl || '';
+      if (card.grammarNote !== undefined) dom.addGrammarNote.value = card.grammarNote || '';
+
+      state.addCardAutofillQuiz = {
+        quizSentence: card.quizSentence || '',
+        quizAnswer: card.quizAnswer || '',
+        quizDistractors: Array.isArray(card.quizDistractors) ? card.quizDistractors : []
+      };
+
+      setStatusBox(dom.addModalStatus, 'Gotowe! Sprawdź pola poniżej i kliknij „Dodaj fiszkę”.', 'ok');
+    } catch (err) {
+      setStatusBox(dom.addModalStatus, `Błąd AI: ${err.message}`, 'err');
+    } finally {
+      dom.btnAiAutofill.disabled = false;
+      dom.btnAiAutofill.textContent = origText;
+    }
+  }
+
+  async function handleSaveAddCard(e) {
+    e.preventDefault();
+    const term = dom.addTerm.value.trim();
+    const translationPl = dom.addTranslationPl.value.trim();
+
+    if (!term || !translationPl) {
+      setStatusBox(dom.addModalStatus, 'Wpisz słówko niemieckie oraz polskie tłumaczenie (lub kliknij ✨ Uzupełnij AI).', 'err');
+      return;
+    }
+
+    const pos = dom.addPos.value || 'phrase';
+    const quizData = state.addCardAutofillQuiz || {};
+    const payload = {
+      term,
+      translationPl,
+      article: dom.addArticle.value || '',
+      partOfSpeech: pos,
+      cardType: pos === 'grammar' ? 'grammar' : 'vocab',
+      plural: dom.addPlural.value.trim(),
+      verbForms: dom.addVerbForms.value.trim(),
+      exampleDe: dom.addExampleDe.value.trim(),
+      examplePl: dom.addExamplePl.value.trim(),
+      grammarNote: dom.addGrammarNote.value.trim(),
+      sourceLesson: dom.addSourceLesson.value.trim() || 'Własne słówka',
+      quizSentence: quizData.quizSentence || '',
+      quizAnswer: quizData.quizAnswer || '',
+      quizDistractors: Array.isArray(quizData.quizDistractors) ? quizData.quizDistractors : [],
+      addToTodaySession: Boolean(dom.addToTodaySession && dom.addToTodaySession.checked)
+    };
+
+    if (state.isDemo || !isApiConfigured()) {
+      const localCard = {
+        ...payload,
+        id: `local_${Date.now()}`,
+        box: 1,
+        reviewCount: 0,
+        wrongCount: 0,
+        isReview: false,
+        sourceFileName: payload.sourceLesson
+      };
+      state.allVocab.unshift(localCard);
+      if (payload.addToTodaySession && state.session && Array.isArray(state.session.cards)) {
+        state.session.cards.push(localCard);
+        applySessionData(state.session, state.stats, state.isDemo, state.recentFiles, {
+          preservePosition: true,
+          skipQuizReset: false
+        });
+      }
+      populateVocabLessonFilter();
+      renderVocabBrowser();
+      closeAddCardModal();
+      showToast(`Dodano fiszkę „${term}” (Tryb Demo).`);
+      return;
+    }
+
+    dom.btnSaveAdd.disabled = true;
+    dom.btnAiAutofill.disabled = true;
+    setStatusBox(dom.addModalStatus, 'Zapisywanie nowej fiszki w Google Sheets...', '');
+
+    try {
+      const res = await apiPost('addCard', payload);
+      if (res.card) {
+        state.allVocab.unshift(res.card);
+        if (res.card.sourceLesson && !state.vocabLessons.includes(res.card.sourceLesson)) {
+          state.vocabLessons.unshift(res.card.sourceLesson);
+        }
+        populateVocabLessonFilter();
+        renderVocabBrowser();
+      }
+      if (res.session) {
+        applySessionData(res.session, res.stats, false, res.recentFiles, {
+          preservePosition: true,
+          skipQuizReset: false
+        });
+      }
+      closeAddCardModal();
+      showToast(`Dodano „${term}” do bazy${payload.addToTodaySession ? ' i dzisiejszej sesji' : ''}!`);
+    } catch (err) {
+      setStatusBox(dom.addModalStatus, `Błąd dodawania fiszki: ${err.message}`, 'err');
+    } finally {
+      dom.btnSaveAdd.disabled = false;
+      dom.btnAiAutofill.disabled = false;
+    }
+  }
+
+  /* ------------------------------------------------------------------------
+     Feature 4: Load More Cards (+10) on Flashcards Complete Screen
+     ------------------------------------------------------------------------ */
+  async function handleLoadMoreCards() {
+    if (!dom.btnLoadMoreCards) return;
+
+    if (state.isDemo || !isApiConfigured()) {
+      showToast('Tryb Demo — dobieranie dodatkowych kart działa po podłączeniu bazy Google Sheets.');
+      return;
+    }
+
+    dom.btnLoadMoreCards.disabled = true;
+    const origText = dom.btnLoadMoreCards.textContent;
+    dom.btnLoadMoreCards.textContent = 'Dobieram karty z bazy...';
+
+    try {
+      const prevLen = (state.session && Array.isArray(state.session.cards)) ? state.session.cards.length : 0;
+      const res = await apiPost('loadMoreCards', { count: 10 });
+      const addedCount = Number(res.addedCount) || 0;
+
+      if (addedCount === 0) {
+        showToast('Wszystkie karty z Twojej bazy są już w dzisiejszej sesji!');
+        dom.btnLoadMoreCards.classList.add('is-hidden');
+        return;
+      }
+
+      if (res.session) {
+        applySessionData(res.session, res.stats, false, res.recentFiles, {
+          preservePosition: false,
+          skipQuizReset: false
+        });
+        // Jump directly to the first newly appended card
+        state.deckIndex = Math.min(prevLen, Math.max(0, state.deck.length - addedCount));
+        state.isFlipped = false;
+        renderFlashcard();
+      }
+
+      showToast(`Dobrano +${addedCount} nowych kart z bazy!`);
+    } catch (err) {
+      showToast(`Błąd dobierania kart: ${err.message}`);
+    } finally {
+      dom.btnLoadMoreCards.disabled = false;
+      dom.btnLoadMoreCards.textContent = origText;
+    }
+  }
+
+  /* ------------------------------------------------------------------------
      Render All & Event Wiring
      ------------------------------------------------------------------------ */
   function renderAll() {
@@ -2671,6 +3338,9 @@
     renderQuiz();
     renderRecap();
     renderSettingsMeta();
+    if (state.activeTab === 'vocab') {
+      renderVocabBrowser();
+    }
   }
 
   function bindEvents() {
@@ -2737,6 +3407,9 @@
     dom.btnRepeat.addEventListener('click', () => submitFlashcardVerdict(false));
     dom.btnKnow.addEventListener('click', () => submitFlashcardVerdict(true));
 
+    if (dom.btnLoadMoreCards) {
+      dom.btnLoadMoreCards.addEventListener('click', handleLoadMoreCards);
+    }
     dom.btnGotoQuiz.addEventListener('click', () => switchTab('quiz'));
     dom.btnGotoRecap.addEventListener('click', () => switchTab('recap'));
     dom.btnRestartDeck.addEventListener('click', () => {
@@ -2752,6 +3425,13 @@
 
     // Desktop keyboard shortcuts (Edge)
     document.addEventListener('keydown', (e) => {
+      if (dom.addModal && !dom.addModal.classList.contains('is-hidden')) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          closeAddCardModal();
+        }
+        return;
+      }
       if (dom.pdfScopeModal && !dom.pdfScopeModal.classList.contains('is-hidden')) {
         if (e.key === 'Escape') {
           e.preventDefault();
@@ -2796,7 +3476,61 @@
     });
 
     dom.btnQuizToRecap.addEventListener('click', () => switchTab('recap'));
-    dom.btnQuizRestart.addEventListener('click', initQuiz);
+    dom.btnQuizRestart.addEventListener('click', () => initQuiz());
+
+    // Baza słówek (Vocabulary Browser)
+    if (dom.btnRefreshVocab) {
+      dom.btnRefreshVocab.addEventListener('click', () => fetchVocabulary(false));
+    }
+    if (dom.btnOpenAddCard) {
+      dom.btnOpenAddCard.addEventListener('click', openAddCardModal);
+    }
+    if (dom.vocabSearchInput) {
+      dom.vocabSearchInput.addEventListener('input', () => {
+        state.vocabSearch = dom.vocabSearchInput.value || '';
+        renderVocabBrowser();
+      });
+    }
+    if (dom.vocabLessonFilter) {
+      dom.vocabLessonFilter.addEventListener('change', () => {
+        state.vocabLessonFilter = dom.vocabLessonFilter.value || '';
+        renderVocabBrowser();
+      });
+    }
+    if (dom.vocabBoxFilters) {
+      dom.vocabBoxFilters.addEventListener('click', (e) => {
+        const pill = e.target.closest('.filter-pill');
+        if (!pill) return;
+        const boxVal = pill.dataset.box || 'all';
+        state.vocabBoxFilter = boxVal;
+        dom.vocabBoxFilters.querySelectorAll('.filter-pill').forEach((btn) => {
+          btn.classList.toggle('is-active', btn === pill);
+        });
+        renderVocabBrowser();
+      });
+    }
+    if (dom.btnStudyFiltered) {
+      dom.btnStudyFiltered.addEventListener('click', startStudyFilteredVocab);
+    }
+
+    // Add Custom Card (+ AI Autofill) Modal
+    if (dom.btnCloseAddModal) {
+      dom.btnCloseAddModal.addEventListener('click', closeAddCardModal);
+    }
+    if (dom.btnCancelAdd) {
+      dom.btnCancelAdd.addEventListener('click', closeAddCardModal);
+    }
+    if (dom.addModal) {
+      dom.addModal.addEventListener('click', (e) => {
+        if (e.target === dom.addModal) closeAddCardModal();
+      });
+    }
+    if (dom.btnAiAutofill) {
+      dom.btnAiAutofill.addEventListener('click', handleAiAutofill);
+    }
+    if (dom.addCardForm) {
+      dom.addCardForm.addEventListener('submit', handleSaveAddCard);
+    }
 
     // Recap & Quizlet
     dom.btnTrickyDrill.addEventListener('click', startTrickyDrill);

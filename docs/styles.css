@@ -1223,7 +1223,7 @@ textarea:focus-visible,
   bottom: 0;
   z-index: 100;
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(5, 1fr);
   height: calc(var(--nav-height) + var(--safe-bottom));
   padding-bottom: var(--safe-bottom);
   background: rgba(11, 14, 20, 0.92);
@@ -1699,4 +1699,147 @@ textarea:focus-visible,
   accent-color: var(--primary);
   flex-shrink: 0;
 }
+
+/* ==========================================================================
+   Vocabulary Browser (Baza) & SRS Progress Charts
+   ========================================================================== */
+
+.filter-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.filter-pill {
+  padding: 6px 11px;
+  border-radius: 999px;
+  background: var(--surface-elevated);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  font-size: 0.78rem;
+  font-weight: 700;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.filter-pill.is-active {
+  background: var(--primary-soft);
+  border-color: var(--primary);
+  color: var(--primary-text);
+}
+
+.week-strip {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 6px;
+}
+
+.week-day {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  padding: 8px 4px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-elevated);
+  border: 1px solid var(--border);
+}
+
+.week-day.is-today {
+  border-color: var(--primary);
+}
+
+.week-day.is-done {
+  background: var(--success-bg);
+  border-color: rgba(34, 197, 94, 0.45);
+}
+
+.week-day-label {
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.week-day.is-done .week-day-label {
+  color: var(--success-text);
+}
+
+.week-day-dot {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.78rem;
+  font-weight: 800;
+  background: var(--surface);
+  color: var(--text-muted);
+}
+
+.week-day.is-done .week-day-dot {
+  background: var(--success);
+  color: #0B0E14;
+}
+
+.srs-boxes-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.srs-boxes-bar {
+  display: flex;
+  width: 100%;
+  height: 14px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--surface-elevated);
+  border: 1px solid var(--border);
+}
+
+.srs-box-seg {
+  height: 100%;
+  transition: width 0.3s ease;
+}
+
+.srs-box-1 { background: #EF4444; }
+.srs-box-2 { background: #F59E0B; }
+.srs-box-3 { background: #3B82F6; }
+.srs-box-4 { background: #10B981; }
+.srs-box-5 { background: #22C55E; }
+
+.srs-boxes-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.srs-box-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: var(--surface-elevated);
+  border: 1px solid var(--border);
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.srs-box-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.vocab-meta-pills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+
 

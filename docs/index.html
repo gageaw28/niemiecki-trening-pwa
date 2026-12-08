@@ -160,7 +160,8 @@
           <h2 id="fc-complete-title">Seria fiszek ukończona!</h2>
           <p id="fc-complete-sub" class="muted-text"></p>
           <div class="stack-actions">
-            <button type="button" id="btn-goto-quiz" class="btn btn-primary btn-lg">Przejdź do Quizu (Kontekst)</button>
+            <button type="button" id="btn-load-more-cards" class="btn btn-primary btn-lg">+ Dobierz kolejne 10 kart z bazy</button>
+            <button type="button" id="btn-goto-quiz" class="btn btn-secondary btn-lg">Przejdź do Quizu (Kontekst)</button>
             <button type="button" id="btn-goto-recap" class="btn btn-secondary btn-lg">Podsumowanie (5 min) &amp; Quizlet</button>
             <button type="button" id="btn-restart-deck" class="btn btn-ghost">Powtórz talię od początku</button>
           </div>
@@ -242,7 +243,56 @@
       </section>
 
       <!-- ============================================================
-           TAB 3: PODSUMOWANIE (5 MIN) & QUIZLET
+           TAB 3: BAZA SŁÓWEK (PRZEGLĄDARKA + POWTÓRKA PRZED KARTKÓWKĄ)
+           ============================================================ -->
+      <section id="view-vocab" class="tab-view" aria-label="Baza słówek">
+        <header class="session-header">
+          <div class="header-top-row">
+            <div class="header-title-wrap">
+              <span id="vocab-total-badge" class="badge badge-primary">0 fiszek</span>
+              <h2 class="lesson-title">Baza słówek</h2>
+            </div>
+            <div class="header-controls">
+              <button type="button" id="btn-refresh-vocab" class="pill-toggle" aria-label="Odśwież bazę słówek" title="Odśwież bazę">↻</button>
+              <button type="button" id="btn-open-add-card" class="pill-toggle pill-toggle-accent">+ Dodaj</button>
+            </div>
+          </div>
+        </header>
+
+        <section class="card-surface panel-block">
+          <div class="form-field">
+            <input type="search" id="vocab-search-input" class="text-input" placeholder="Szukaj po niemiecku lub polsku..." autocomplete="off">
+          </div>
+
+          <div class="form-field">
+            <select id="vocab-lesson-filter" class="text-input" aria-label="Filtruj po lekcji lub pliku">
+              <option value="">Wszystkie lekcje / pliki</option>
+            </select>
+          </div>
+
+          <div id="vocab-box-filters" class="filter-pills" role="group" aria-label="Filtruj po pudełku SRS">
+            <button type="button" class="filter-pill is-active" data-box-filter="all">Wszystkie</button>
+            <button type="button" class="filter-pill" data-box-filter="box1">Box 1 (nowe)</button>
+            <button type="button" class="filter-pill" data-box-filter="box23">Box 2–3</button>
+            <button type="button" class="filter-pill" data-box-filter="mastered">Opanowane (4–5)</button>
+            <button type="button" class="filter-pill" data-box-filter="tricky">Trudne</button>
+          </div>
+
+          <button type="button" id="btn-study-filtered" class="btn btn-primary btn-full">
+            ▶ Powtórz przefiltrowane (0)
+          </button>
+
+          <div id="vocab-status" class="status-box is-hidden" aria-live="polite"></div>
+        </section>
+
+        <div id="vocab-list" class="tricky-list"></div>
+        <p id="vocab-empty-msg" class="muted-text-sm is-hidden" style="text-align: center; padding: 18px 0;">
+          Brak słówek pasujących do wybranych filtrów.
+        </p>
+      </section>
+
+      <!-- ============================================================
+           TAB 4: PODSUMOWANIE (5 MIN) & QUIZLET
            ============================================================ -->
       <section id="view-recap" class="tab-view" aria-label="Podsumowanie 5 minut i eksport do Quizleta">
         <header class="section-header-simple">
@@ -273,6 +323,23 @@
             <span class="kpi-sub">Do szybkiej powtórki</span>
           </div>
         </div>
+
+        <!-- SRS Progress: 7-Day Activity + Leitner Boxes 1-5 -->
+        <section class="card-surface panel-block">
+          <div class="panel-head">
+            <div>
+              <h3>Postęp SRS &amp; Ostatnie 7 dni</h3>
+              <p id="srs-due-summary" class="muted-text-sm">Do powtórki dziś: 0 • Na jutro: 0</p>
+            </div>
+          </div>
+
+          <div id="srs-week-strip" class="week-strip" aria-label="Aktywność z ostatnich 7 dni"></div>
+
+          <div class="srs-boxes-wrap">
+            <div id="srs-boxes-bar" class="srs-boxes-bar" aria-label="Rozkład pudełek Leitnera 1-5"></div>
+            <div id="srs-boxes-legend" class="srs-boxes-legend"></div>
+          </div>
+        </section>
 
         <!-- Tricky Words Section -->
         <section class="card-surface panel-block">
@@ -488,6 +555,14 @@
         <span>Quiz</span>
       </button>
 
+      <button type="button" class="nav-item" data-tab="vocab">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path>
+          <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path>
+        </svg>
+        <span>Baza</span>
+      </button>
+
       <button type="button" class="nav-item" data-tab="recap">
         <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M18 20V10"></path>
@@ -640,6 +715,96 @@
             <button type="button" id="btn-generate-scope" class="btn btn-primary btn-sm">Wygeneruj powtórkę</button>
           </div>
         </div>
+      </div>
+    </div>
+
+    <!-- Add Custom Flashcard (+ AI Autofill) Modal -->
+    <div id="add-card-modal" class="modal-backdrop is-hidden" role="dialog" aria-modal="true" aria-labelledby="add-modal-title">
+      <div class="modal-dialog">
+        <div class="modal-header">
+          <h2 id="add-modal-title">Dodaj własną fiszkę</h2>
+          <button type="button" id="btn-close-add-modal" class="btn-icon-sm" aria-label="Zamknij okno dodawania">✕</button>
+        </div>
+
+        <form id="add-card-form" class="modal-body">
+          <div class="form-field">
+            <label for="add-term" class="input-label">Niemiecki (słówko, zwrot lub temat) *</label>
+            <div class="input-with-btn">
+              <input type="text" id="add-term" class="text-input" placeholder="np. beeinflussen, die Welle, verzichten auf" required autocomplete="off">
+              <button type="button" id="btn-ai-autofill" class="btn btn-secondary btn-sm">✨ Uzupełnij AI</button>
+            </div>
+          </div>
+
+          <div class="form-field">
+            <label for="add-translation-pl" class="input-label">Tłumaczenie PL *</label>
+            <input type="text" id="add-translation-pl" class="text-input" placeholder="np. wpływać na coś" required autocomplete="off">
+          </div>
+
+          <div class="form-grid-2">
+            <div class="form-field">
+              <label for="add-article" class="input-label">Rodzajnik</label>
+              <select id="add-article" class="text-input">
+                <option value="">(brak)</option>
+                <option value="der">der</option>
+                <option value="die">die</option>
+                <option value="das">das</option>
+              </select>
+            </div>
+            <div class="form-field">
+              <label for="add-pos" class="input-label">Część mowy / typ</label>
+              <select id="add-pos" class="text-input">
+                <option value="noun">Rzeczownik</option>
+                <option value="verb">Czasownik</option>
+                <option value="adj">Przymiotnik</option>
+                <option value="phrase" selected>Zwrot</option>
+                <option value="grammar">Gramatyka</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="form-grid-2">
+            <div class="form-field">
+              <label for="add-plural" class="input-label">Liczba mnoga</label>
+              <input type="text" id="add-plural" class="text-input" autocomplete="off">
+            </div>
+            <div class="form-field">
+              <label for="add-verb-forms" class="input-label">Formy / Rekcja</label>
+              <input type="text" id="add-verb-forms" class="text-input" autocomplete="off">
+            </div>
+          </div>
+
+          <div class="form-field">
+            <label for="add-example-de" class="input-label">Zdanie przykładowe DE</label>
+            <textarea id="add-example-de" class="text-input text-area-sm" rows="2"></textarea>
+          </div>
+
+          <div class="form-field">
+            <label for="add-example-pl" class="input-label">Tłumaczenie zdania PL</label>
+            <textarea id="add-example-pl" class="text-input text-area-sm" rows="2"></textarea>
+          </div>
+
+          <div class="form-field">
+            <label for="add-grammar-note" class="input-label">Notatka gramatyczna (opcjonalnie)</label>
+            <textarea id="add-grammar-note" class="text-input text-area-sm" rows="2"></textarea>
+          </div>
+
+          <div class="form-field">
+            <label for="add-source-lesson" class="input-label">Temat / lekcja (opcjonalnie)</label>
+            <input type="text" id="add-source-lesson" class="text-input" placeholder="np. die Welle, Własna fiszka" autocomplete="off">
+          </div>
+
+          <label class="checkbox-row">
+            <input type="checkbox" id="add-to-today-session" checked>
+            <span>Dodaj od razu do dzisiejszej sesji fiszek</span>
+          </label>
+
+          <div id="add-modal-status" class="status-box is-hidden" aria-live="polite"></div>
+
+          <div class="modal-footer">
+            <button type="button" id="btn-cancel-add" class="btn btn-ghost btn-sm">Anuluj</button>
+            <button type="submit" id="btn-save-add" class="btn btn-primary btn-sm">Zapisz fiszkę</button>
+          </div>
+        </form>
       </div>
     </div>
   </div>
